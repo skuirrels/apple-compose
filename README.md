@@ -25,7 +25,7 @@ shop-web-1   nginx:alpine     "nginx -g daemon off;"  web       11 seconds ago  
 ## Requirements
 
 - Apple silicon Mac running **macOS 26** or later (the runtime's custom networks need it).
-- [Apple `container`](https://github.com/apple/container/releases) 1.3 or later, with its services started (`container system start`). Tested against 1.3.1, 1.4.1 and 1.6.1.
+- [Apple `container`](https://github.com/apple/container/releases) 1.3 or later, with its services started (`container system start`). Tested against 1.3.1, 1.4.1, 1.6.1, 1.7.1 and 1.8.0. From 1.8.0 the runtime filters container listings by label itself; earlier versions list every container and apple-compose filters them.
 
 macOS asks once whether the runtime's helper (`container-runtime-linux`) may use the local network. Published ports stay unreachable until that is allowed under System Settings › Privacy & Security › Local Network.
 

@@ -297,7 +297,7 @@ type ProjectSummary struct {
 
 // ListProjects discovers projects from container labels.
 func ListProjects(ctx context.Context, e *engine.Engine, all bool) ([]ProjectSummary, error) {
-	cs, err := e.ListContainers(ctx, true)
+	cs, err := e.ListContainers(ctx, true, project.LabelProject)
 	if err != nil {
 		return nil, err
 	}

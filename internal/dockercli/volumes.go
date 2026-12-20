@@ -188,13 +188,17 @@ func (a *App) volumeCommand() *cobra.Command {
 
 func matchVolume(v engine.Volume, filters map[string][]string) bool {
 	for key, values := range filters {
+		if key == "label" {
+			if !engine.HasLabels(v.Configuration.Labels, values) {
+				return false
+			}
+			continue
+		}
 		ok := false
 		for _, want := range values {
 			switch key {
 			case "name":
 				ok = ok || strings.Contains(v.ID, want)
-			case "label":
-				ok = ok || matchLabel(v.Configuration.Labels, want)
 			case "driver":
 				ok = ok || want == "local"
 			case "dangling":

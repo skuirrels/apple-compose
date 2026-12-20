@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"golang.org/x/term"
 )
@@ -61,6 +62,8 @@ type Engine struct {
 	runtimeDNS *bool
 	// ipv6 caches whether this host can bind an IPv6 socket.
 	ipv6 *bool
+	// noLabelFilter records that the runtime predates `ls --label` (1.8.0).
+	noLabelFilter atomic.Bool
 }
 
 // ExitError describes a `container` invocation that returned non-zero.

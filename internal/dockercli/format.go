@@ -160,13 +160,3 @@ func parseFilters(filters []string) (map[string][]string, error) {
 	}
 	return out, nil
 }
-
-// matchLabel applies Docker's label filter: "key" or "key=value".
-func matchLabel(labels map[string]string, want string) bool {
-	k, v, has := strings.Cut(want, "=")
-	got, ok := labels[k]
-	if !ok {
-		return false
-	}
-	return !has || got == v
-}

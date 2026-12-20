@@ -125,3 +125,74 @@ func TestVersionParsing(t *testing.T) {
 		t.Fatalf("version = %q %v", v, err)
 	}
 }
+
+func TestListContainersFiltersByLabel(t *testing.T) {
+	f := enginetest.New(t)
+	f.On("ls --format json --all", "["+enginetest.ContainerJSON("p-web-1", "web", "p", "running", "", "p_default", nil)+","+enginetest.ContainerJSON("other-x-1", "x", "other", "stopped", "", "other_default", nil)+"]", 0)
+	ctx := context.Background()
+
+	cs, err := f.Engine.ProjectContainers(ctx, "p", true)
+	if err != nil || len(cs) != 1 || cs[0].ID != "p-web-1" {
+		t.Fatalf("project containers: %v %v", cs, err)
+	}
+	if got := f.Call("ls"); got != "ls --format json --all --label com.docker.compose.project=p" {
+		t.Fatalf("ls = %q", got)
+	}
+}
+
+func TestListContainersFallsBackWithoutLabelSupport(t *testing.T) {
+	f := enginetest.New(t)
+	// Runtimes before 1.8.0 reject the option.
+	f.On("ls --format json --all --label", "Error: Unknown option '--label'\nUsage: container list [--all] [--format <format>] [--quiet] [--debug]", 64)
+	f.On("ls --format json --all", "["+enginetest.ContainerJSON("p-web-1", "web", "p", "running", "", "p_default", nil)+","+enginetest.ContainerJSON("other-x-1", "x", "other", "stopped", "", "other_default", nil)+"]", 0)
+	ctx := context.Background()
+
+	for range 2 {
+		cs, err := f.Engine.ProjectContainers(ctx, "p", true)
+		if err != nil || len(cs) != 1 || cs[0].ID != "p-web-1" {
+			t.Fatalf("project containers: %v %v", cs, err)
+		}
+	}
+	labelled := 0
+	for _, c := range f.Calls() {
+		if strings.Contains(c, "--label") {
+			labelled++
+		}
+	}
+	if labelled != 1 {
+		t.Fatalf("--label tried %d times, want once: %v", labelled, f.Calls())
+	}
+}
+
+func TestListContainersKeepsOtherErrors(t *testing.T) {
+	f := enginetest.New(t)
+	f.On("ls --format json --all", "Error: XPC connection error: Connection invalid", 1)
+	if _, err := f.Engine.ProjectContainers(context.Background(), "p", true); err == nil || !strings.Contains(err.Error(), "XPC") {
+		t.Fatalf("err = %v", err)
+	}
+	if n := len(f.Calls()); n != 1 {
+		t.Fatalf("calls = %v, want one", f.Calls())
+	}
+}
+
+func TestHasLabels(t *testing.T) {
+	labels := map[string]string{"a": "1", "b": "", "c": "x=y"}
+	for _, tc := range []struct {
+		wants []string
+		want  bool
+	}{
+		{nil, true},
+		{[]string{"a"}, true},
+		{[]string{"a=1"}, true},
+		{[]string{"a=2"}, false},
+		{[]string{"b"}, true},
+		{[]string{"b="}, true},
+		{[]string{"c=x=y"}, true},
+		{[]string{"a", "missing"}, false},
+		{[]string{"a=1", "c=x=y"}, true},
+	} {
+		if got := engine.HasLabels(labels, tc.wants); got != tc.want {
+			t.Errorf("HasLabels(%v) = %v, want %v", tc.wants, got, tc.want)
+		}
+	}
+}

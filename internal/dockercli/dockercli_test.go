@@ -201,6 +201,14 @@ func TestPsRendersDockerColumnsAndFormats(t *testing.T) {
 		t.Fatalf("json ps = %s", h.out)
 	}
 	h.out.Reset()
+	if !h.fake.Called("ls --format json --label tier=web") {
+		t.Fatalf("label filter not passed to the runtime: %v", h.fake.Calls())
+	}
+	// Docker requires every label filter to match.
+	if code := h.run("ps", "-q", "--filter", "label=tier=web", "--filter", "label=missing"); code != 0 || strings.TrimSpace(h.out.String()) != "" {
+		t.Fatalf("anded label filters = %q (exit %d)", h.out, code)
+	}
+	h.out.Reset()
 	if code := h.run("container", "ls", "--format", "table {{.Names}}\t{{.Image}}"); code != 0 {
 		t.Fatalf("exit %d:\n%s", code, h.err)
 	}

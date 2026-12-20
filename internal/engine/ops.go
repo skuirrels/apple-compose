@@ -41,33 +41,61 @@ func (e *Engine) Version(ctx context.Context) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// ListContainers lists containers; all includes stopped ones.
-func (e *Engine) ListContainers(ctx context.Context, all bool) ([]Container, error) {
+// ListContainers lists containers; all includes stopped ones. Each label,
+// "key" or "key=value", keeps only the containers that carry it, so several
+// narrow the list as Docker's label filters do. The runtime filters them
+// itself from 1.8.0; older runtimes list everything and the filter is applied
+// here instead.
+func (e *Engine) ListContainers(ctx context.Context, all bool, labels ...string) ([]Container, error) {
 	args := []string{"ls", "--format", "json"}
 	if all {
 		args = append(args, "--all")
 	}
 	var out []Container
-	if err := e.JSON(ctx, &out, args...); err != nil {
+	filtered := args
+	if len(labels) > 0 && !e.noLabelFilter.Load() {
+		filtered = slices.Clone(args)
+		for _, l := range labels {
+			filtered = append(filtered, "--label", l)
+		}
+	}
+	err := e.JSON(ctx, &out, filtered...)
+	if err != nil && len(filtered) > len(args) && isUnknownOption(err) {
+		e.noLabelFilter.Store(true)
+		out = nil
+		err = e.JSON(ctx, &out, args...)
+	}
+	if err != nil {
 		return nil, err
 	}
+	out = slices.DeleteFunc(out, func(c Container) bool { return !HasLabels(c.Configuration.Labels, labels) })
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
 }
 
-// ProjectContainers lists containers labelled with the project name.
-func (e *Engine) ProjectContainers(ctx context.Context, project string, all bool) ([]Container, error) {
-	cs, err := e.ListContainers(ctx, all)
-	if err != nil {
-		return nil, err
-	}
-	var out []Container
-	for _, c := range cs {
-		if c.Label(LabelProject) == project {
-			out = append(out, c)
+// HasLabels reports whether labels satisfies every want, each "key" (the
+// label is present) or "key=value" (it has exactly that value).
+func HasLabels(labels map[string]string, wants []string) bool {
+	for _, w := range wants {
+		k, v, hasValue := strings.Cut(w, "=")
+		got, ok := labels[k]
+		if !ok || (hasValue && got != v) {
+			return false
 		}
 	}
-	return out, nil
+	return true
+}
+
+// isUnknownOption reports whether the CLI rejected an option it does not
+// know, as runtimes older than 1.8.0 do for `ls --label`.
+func isUnknownOption(err error) bool {
+	var xe *ExitError
+	return errors.As(err, &xe) && strings.Contains(strings.ToLower(xe.Stderr), "unknown option")
+}
+
+// ProjectContainers lists containers labelled with the project name.
+func (e *Engine) ProjectContainers(ctx context.Context, project string, all bool) ([]Container, error) {
+	return e.ListContainers(ctx, all, LabelProject+"="+project)
 }
 
 // InspectContainer returns a container by id, or ErrNotFound.

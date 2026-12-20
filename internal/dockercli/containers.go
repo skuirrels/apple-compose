@@ -121,9 +121,9 @@ func toPsRow(c engine.Container, noTrunc bool) psRow {
 	}
 }
 
-// listContainers applies Docker's ps filters.
+// listContainers applies Docker's ps filters. Label filters go to the runtime.
 func (a *App) listContainers(ctx context.Context, all bool, filters map[string][]string) ([]engine.Container, error) {
-	cs, err := a.eng.ListContainers(ctx, all || len(filters["status"]) > 0)
+	cs, err := a.eng.ListContainers(ctx, all || len(filters["status"]) > 0, filters["label"]...)
 	if err != nil {
 		return nil, err
 	}
@@ -142,6 +142,14 @@ func (a *App) listContainers(ctx context.Context, all bool, filters map[string][
 
 func matchContainer(c engine.Container, filters map[string][]string) bool {
 	for key, values := range filters {
+		// Docker requires every label filter to match, and every other
+		// filter key to match any one of its values.
+		if key == "label" {
+			if !engine.HasLabels(c.Configuration.Labels, values) {
+				return false
+			}
+			continue
+		}
 		ok := false
 		for _, v := range values {
 			switch key {
@@ -149,8 +157,6 @@ func matchContainer(c engine.Container, filters map[string][]string) bool {
 				ok = ok || strings.Contains(c.ID, v)
 			case "status":
 				ok = ok || containerState(c) == v || (v == "created" && containerStatus(c) == "Created")
-			case "label":
-				ok = ok || matchLabel(c.Configuration.Labels, v)
 			case "ancestor":
 				ok = ok || ui.DisplayImage(c.Configuration.Image.Reference) == ui.DisplayImage(v) || strings.HasPrefix(ui.DisplayImage(c.Configuration.Image.Reference), ui.DisplayImage(v)+":")
 			case "network":

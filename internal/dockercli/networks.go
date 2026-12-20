@@ -254,13 +254,17 @@ func (a *App) pruneNetworks(ctx context.Context) error {
 
 func matchNetwork(n engine.Network, filters map[string][]string) bool {
 	for key, values := range filters {
+		if key == "label" {
+			if !engine.HasLabels(n.Configuration.Labels, values) {
+				return false
+			}
+			continue
+		}
 		ok := false
 		for _, v := range values {
 			switch key {
 			case "name", "id":
 				ok = ok || strings.Contains(n.ID, v) || strings.Contains(n.Configuration.Name, v)
-			case "label":
-				ok = ok || matchLabel(n.Configuration.Labels, v)
 			case "driver":
 				ok = ok || v == "bridge"
 			case "scope":
