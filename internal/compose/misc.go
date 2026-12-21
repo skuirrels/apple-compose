@@ -101,7 +101,7 @@ func (r *Runner) Rm(ctx context.Context, services []string, force, stop, volumes
 		return err
 	}
 	if volumes {
-		r.Console.Warn("anonymous volumes are not tracked per container by the runtime; use `container volume prune` to reclaim them")
+		r.Console.Warn("anonymous volumes are not tracked per container by the runtime; use `apple-docker volume prune` to reclaim them")
 	}
 	return nil
 }

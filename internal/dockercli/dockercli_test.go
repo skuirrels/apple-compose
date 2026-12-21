@@ -426,6 +426,9 @@ func TestNetworkAndVolumeCommands(t *testing.T) {
 	if code := h.run("volume", "create"); code != 0 || len(strings.TrimSpace(h.out.String())) != 64 {
 		t.Fatalf("anonymous volume must get a 64-hex name: %q", h.out)
 	}
+	if want := "volume create --label com.apple.container.resource.anonymous " + strings.TrimSpace(h.out.String()); !h.fake.Called(want) {
+		t.Fatalf("an unnamed volume must be labelled anonymous: %v", h.fake.Calls())
+	}
 	if code := h.run("volume", "rm", "vol1"); code != 0 || h.fake.Call("volume delete") != "volume delete vol1" {
 		t.Fatalf("volume rm = %v", h.fake.Calls())
 	}
@@ -445,14 +448,18 @@ func TestPruneAsksForConfirmation(t *testing.T) {
 	h.app.in = strings.NewReader("y\n")
 	h.fake.On("network ls --format json", "[]", 0)
 	h.fake.On("ls --format json --all", "[]", 0)
+	h.fake.On("volume ls --format json", pruneVolumesJSON, 0)
 	if code := h.run("system", "prune", "-a", "--volumes"); code != 0 {
 		t.Fatalf("system prune: %d %s", code, h.err)
 	}
 	calls := strings.Join(h.fake.Calls(), "\n")
-	for _, want := range []string{"prune", "image prune --all", "volume prune"} {
+	for _, want := range []string{"prune", "image prune --all", "volume delete anon-free"} {
 		if !strings.Contains(calls, want) {
 			t.Fatalf("system prune must run %q:\n%s", want, calls)
 		}
+	}
+	if strings.Contains(calls, "volume delete named") || strings.Contains(calls, "volume prune") {
+		t.Fatalf("system prune -a --volumes must keep named volumes:\n%s", calls)
 	}
 	if code := h.run("image", "prune", "-f"); code != 0 || !h.fake.Called("image prune") {
 		t.Fatalf("image prune -f: %d %v", code, h.fake.Calls())
@@ -460,6 +467,67 @@ func TestPruneAsksForConfirmation(t *testing.T) {
 	if code := h.run("container", "prune", "-f"); code != 0 {
 		t.Fatalf("container prune -f: %d %s", code, h.err)
 	}
+}
+
+const pruneVolumesJSON = `[
+{"id":"anon-free","configuration":{"name":"anon-free","labels":{"com.apple.container.resource.anonymous":""}}},
+{"id":"anon-used","configuration":{"name":"anon-used","labels":{"com.apple.container.resource.anonymous":""}}},
+{"id":"named-free","configuration":{"name":"named-free","labels":{}}},
+{"id":"named-used","configuration":{"name":"named-used","labels":{}}}]`
+
+func TestVolumePrune(t *testing.T) {
+	const containers = `[{"id":"web","configuration":{"id":"web","mounts":[
+{"destination":"/etc/hosts","source":"/h","type":{"virtiofs":{}}},
+{"destination":"/a","source":"/v/a.img","type":{"volume":{"name":"anon-used"}}},
+{"destination":"/b","source":"/v/b.img","type":{"volume":{"name":"named-used"}}}]},"status":{"state":"stopped","networks":[]}}]`
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"default keeps named volumes", []string{"volume", "prune", "-f"}, []string{"anon-free"}},
+		{"all removes named volumes", []string{"volume", "prune", "-f", "-a"}, []string{"anon-free", "named-free"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.fake.On("volume ls --format json", pruneVolumesJSON, 0)
+			h.fake.On("ls --format json --all", containers, 0)
+			if code := h.run(tc.args...); code != 0 {
+				t.Fatalf("exit %d: %s", code, h.err)
+			}
+			var got []string
+			for _, c := range h.fake.Calls() {
+				if name, ok := strings.CutPrefix(c, "volume delete "); ok {
+					got = append(got, name)
+				}
+			}
+			if strings.Join(got, " ") != strings.Join(tc.want, " ") {
+				t.Fatalf("deleted %v, want %v", got, tc.want)
+			}
+			if want := "Deleted Volumes:\n" + strings.Join(tc.want, "\n") + "\n"; h.out.String() != want {
+				t.Fatalf("output = %q, want %q", h.out, want)
+			}
+		})
+	}
+
+	t.Run("nothing is deleted when containers cannot be listed", func(t *testing.T) {
+		h := newHarness(t)
+		h.fake.On("volume ls --format json", pruneVolumesJSON, 0)
+		h.fake.On("ls --format json --all", "", 1)
+		if code := h.run("volume", "prune", "-f", "-a"); code == 0 || h.fake.Called("volume delete") {
+			t.Fatalf("exit %d, calls %v", code, h.fake.Calls())
+		}
+	})
+
+	t.Run("a failed delete is reported", func(t *testing.T) {
+		h := newHarness(t)
+		h.fake.On("volume ls --format json", pruneVolumesJSON, 0)
+		h.fake.On("ls --format json --all", "[]", 0)
+		h.fake.On("volume delete anon-free", "", 1)
+		if code := h.run("volume", "prune", "-f"); code != 1 || !strings.Contains(h.out.String(), "anon-used") || strings.Contains(h.out.String(), "anon-free") {
+			t.Fatalf("exit %d, out %q", code, h.out)
+		}
+	})
 }
 
 func TestUnsupportedCommandsExplain(t *testing.T) {
