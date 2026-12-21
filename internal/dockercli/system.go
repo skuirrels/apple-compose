@@ -115,7 +115,7 @@ func (a *App) systemCommand() *cobra.Command {
 				msg += "\n  - all images without at least one container associated to them"
 			}
 			if volumes {
-				msg += "\n  - all volumes not used by at least one container"
+				msg += "\n  - all anonymous volumes not used by at least one container"
 			}
 			if !force && !a.confirm(msg+"\n\nAre you sure you want to continue?") {
 				return nil
@@ -124,11 +124,13 @@ func (a *App) systemCommand() *cobra.Command {
 			if all {
 				steps[1] = append(steps[1], "--all")
 			}
-			if volumes {
-				steps = append(steps, []string{"volume", "prune"})
-			}
 			for _, s := range steps {
 				if err := a.runAttached(cmd.Context(), s...); err != nil {
+					return err
+				}
+			}
+			if volumes {
+				if err := a.pruneVolumes(cmd.Context(), false); err != nil {
 					return err
 				}
 			}

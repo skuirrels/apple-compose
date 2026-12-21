@@ -199,8 +199,8 @@ volumes:
 | `inspect` | containers, images, networks, volumes; `--format`, `--type` | Docker-shaped JSON (`.State`, `.Config`, `.NetworkSettings`, `.Mounts`, `.HostConfig`) with the runtime's full record under `.Runtime`. |
 | `images`, `pull`, `push`, `tag`, `rmi`, `build`, `image ls/rm/inspect/prune/save/load` | Docker's flags; `--filter reference=`, `--digests`, `--format` | `build -q` uses plain progress because the runtime's quiet mode hangs, still so on 1.6.1; `history` and `import` are unavailable. |
 | `network ls/create/rm/inspect/prune` | `--subnet`, `--internal`, `--label`, `-o`, filters, `--format` | `connect`/`disconnect` are impossible: the runtime attaches networks at create time. |
-| `volume ls/create/rm/inspect/prune` | `--label`, `--opt` (`size=` maps to the runtime's size), filters, `--format` | |
-| `system df/prune/info`, `info`, `version`, `login`, `logout` | | `prune` asks for confirmation like Docker; `login -p` feeds the runtime's stdin. |
+| `volume ls/create/rm/inspect/prune` | `--label`, `--opt` (`size=` maps to the runtime's size), filters, `--format` | `prune` keeps unused named volumes unless `-a` is given, as in Docker; the runtime's own `container volume prune` removes them, through 1.8.0. |
+| `system df/prune/info`, `info`, `version`, `login`, `logout` | | `prune` asks for confirmation like Docker, and `--volumes` removes only anonymous volumes; `login -p` feeds the runtime's stdin. |
 | `container clean`, `system clean` | apple-docker extension | Runs the runtime's `clean` (1.4 or later), which trims unused blocks from container disks to give space back to the host. |
 | `compose` | everything apple-compose does | Runs in-process. |
 | `pause`, `unpause`, `rename`, `commit`, `diff`, `events`, `update` | ❌ | Each explains why the runtime cannot do it. |
