@@ -7,6 +7,7 @@ import (
 	"math"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -85,6 +86,8 @@ type createSpec struct {
 	oneOff    bool
 	hash      string
 	hostsPath string
+	// anonVolumes are existing anonymous volumes to mount, by target.
+	anonVolumes map[string]string
 	// overrides from `run`
 	entrypoint *[]string
 	command    []string
@@ -223,6 +226,10 @@ func (r *Runner) createArgs(spec createSpec) ([]string, error) {
 
 	// Mounts.
 	for _, v := range s.Volumes {
+		if name := spec.anonVolumes[path.Clean(v.Target)]; name != "" && v.Type == "volume" && v.Source == "" {
+			add("--mount", mountSpec("volume", name, v.Target, v.ReadOnly))
+			continue
+		}
 		m, err := r.mountArg(s, v)
 		if err != nil {
 			return nil, err

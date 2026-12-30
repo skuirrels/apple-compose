@@ -86,8 +86,7 @@ func (a *App) upCommand() *cobra.Command {
 	f.StringArrayVar(&scale, "scale", nil, "Scale SERVICE to NUM instances. Overrides the `scale` setting in the Compose file if present")
 	f.BoolVar(&o.NoDeps, "no-deps", false, "Don't start linked services")
 	f.BoolVarP(&watch, "watch", "w", false, "Watch source code and rebuild or refresh containers when files change. Implies detached mode")
-	f.Bool("renew-anon-volumes", false, "Accepted for compatibility")
-	_ = f.MarkHidden("renew-anon-volumes")
+	f.BoolVarP(&o.RenewAnonVolumes, "renew-anon-volumes", "V", false, "Recreate anonymous volumes instead of retrieving data from the previous containers")
 	f.Bool("no-log-color", false, "Accepted for compatibility")
 	_ = f.MarkHidden("no-log-color")
 	return cmd

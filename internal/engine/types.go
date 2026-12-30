@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"path"
 	"strings"
 	"time"
 )
@@ -117,6 +118,21 @@ func (c *Container) Label(key string) string {
 	return c.Configuration.Labels[key]
 }
 
+// VolumeMounts maps each mount target to the runtime volume mounted there,
+// leaving out bind mounts and tmpfs.
+func (c *Container) VolumeMounts() map[string]string {
+	out := map[string]string{}
+	for _, m := range c.Configuration.Mounts {
+		target, _ := m["destination"].(string)
+		kind, _ := m["type"].(map[string]any)
+		vol, _ := kind["volume"].(map[string]any)
+		if name, _ := vol["name"].(string); name != "" && target != "" {
+			out[path.Clean(target)] = name
+		}
+	}
+	return out
+}
+
 // Running reports whether the container is in the running state.
 func (c *Container) Running() bool { return c != nil && c.Status.State == "running" }
 
@@ -196,6 +212,15 @@ func (v *Volume) Label(key string) string {
 		return ""
 	}
 	return v.Configuration.Labels[key]
+}
+
+// LabelAnonymousVolume marks the volumes the runtime names itself.
+const LabelAnonymousVolume = "com.apple.container.resource.anonymous"
+
+// Anonymous reports whether the volume was created without a name.
+func (v *Volume) Anonymous() bool {
+	_, ok := v.Configuration.Labels[LabelAnonymousVolume]
+	return ok
 }
 
 // Image mirrors one element of `container image ls --format json`.

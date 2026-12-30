@@ -60,7 +60,7 @@ func (a *App) restartCommand() *cobra.Command {
 }
 
 func (a *App) rmCommand() *cobra.Command {
-	var force, stop, volumes bool
+	var stop, volumes bool
 	cmd := &cobra.Command{
 		Use:   "rm [OPTIONS] [SERVICE...]",
 		Short: "Removes stopped service containers",
@@ -69,10 +69,11 @@ func (a *App) rmCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return a.runner(p).Rm(cmd.Context(), args, force, stop, volumes)
+			return a.runner(p).Rm(cmd.Context(), args, stop, volumes)
 		},
 	}
-	cmd.Flags().BoolVarP(&force, "force", "f", false, "Don't ask to confirm removal")
+	// Removal is never confirmed, so there is nothing for --force to skip.
+	cmd.Flags().BoolP("force", "f", false, "Don't ask to confirm removal")
 	cmd.Flags().BoolVarP(&stop, "stop", "s", false, "Stop the containers, if required, before removing")
 	cmd.Flags().BoolVarP(&volumes, "volumes", "v", false, "Remove any anonymous volumes attached to containers")
 	return cmd

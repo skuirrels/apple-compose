@@ -12,8 +12,7 @@ import (
 	"github.com/skuirrels/apple-compose/internal/engine"
 )
 
-// anonymousVolumeLabel marks the volumes the runtime names itself.
-const anonymousVolumeLabel = "com.apple.container.resource.anonymous"
+const anonymousVolumeLabel = engine.LabelAnonymousVolume
 
 // volumeRow is the shape Docker's `volume ls --format json` prints.
 type volumeRow struct {

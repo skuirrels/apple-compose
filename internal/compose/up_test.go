@@ -5,6 +5,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/skuirrels/apple-compose/internal/enginetest"
 	"github.com/skuirrels/apple-compose/internal/project"
@@ -125,6 +126,84 @@ func TestUpRecreatesWhenConfigChanges(t *testing.T) {
 	}
 	if !strings.Contains(errBuf.String(), "t-a-1  Recreated") {
 		t.Fatalf("expected Recreated step:\n%s", errBuf)
+	}
+}
+
+// withImageDigest records the digest of the image a container was created
+// from, as the runtime does.
+func withImageDigest(container, digest string) string {
+	const ref = `"image":{"reference":"docker.io/library/alpine:3.20"`
+	return strings.Replace(container, ref, ref+`,"descriptor":{"digest":"`+digest+`"}`, 1)
+}
+
+func TestUpRecreatesWhenImageChanges(t *testing.T) {
+	const yaml = "name: t\nservices:\n  a:\n    image: docker.io/library/alpine:3.20\n"
+	for _, tc := range []struct {
+		name             string
+		container, local string
+		state            func(id, service, project string, labels map[string]string) string
+		o                UpOptions
+		recreate         bool
+	}{
+		{"new image under the same tag", "sha256:old", "sha256:new", running, UpOptions{}, true},
+		{"new image, stopped container", "sha256:old", "sha256:new", stopped, UpOptions{}, true},
+		{"same image", "sha256:old", "sha256:old", running, UpOptions{}, false},
+		{"no-recreate wins", "sha256:old", "sha256:new", running, UpOptions{NoRecreate: true}, false},
+		{"container digest unknown", "", "sha256:new", running, UpOptions{}, false},
+		{"image digest unknown", "sha256:old", "", running, UpOptions{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, f, errBuf := upFixture(t, yaml, "t-a-1")
+			f.On("image inspect", `[{"id":"x","configuration":{"name":"docker.io/library/alpine:3.20","descriptor":{"digest":"`+tc.local+`"}}}]`, 0)
+			c := tc.state("t-a-1", "a", "t", map[string]string{project.LabelConfigHash: hashOf(t, r, "a")})
+			f.On("ls --format json --all", "["+withImageDigest(c, tc.container)+"]", 0)
+			tc.o.Detach = true
+			if code, err := r.Up(context.Background(), tc.o); err != nil || code != 0 {
+				t.Fatalf("up: code=%d err=%v\n%s", code, err, errBuf)
+			}
+			if got := f.Called("delete --force t-a-1") && f.Called("create --name t-a-1"); got != tc.recreate {
+				t.Fatalf("recreated = %v, want %v: %v", got, tc.recreate, f.Calls())
+			}
+		})
+	}
+}
+
+func TestUpRecreateKeepsAnonymousVolumes(t *testing.T) {
+	const (
+		yaml      = "name: t\nservices:\n  a:\n    image: docker.io/library/alpine:3.20\n    volumes: [/data/]\n"
+		anonymous = `[{"id":"vol-1","configuration":{"name":"vol-1","labels":{"com.apple.container.resource.anonymous":""}}}]`
+		named     = `[{"id":"vol-1","configuration":{"name":"vol-1","labels":{}}}]`
+	)
+	for _, tc := range []struct {
+		name, volume string
+		code         int
+		target       string
+		o            UpOptions
+		kept         bool
+	}{
+		{"carried over", anonymous, 0, "/data", UpOptions{}, true},
+		{"renewed on request", anonymous, 0, "/data", UpOptions{RenewAnonVolumes: true}, false},
+		{"named volume at the target", named, 0, "/data", UpOptions{}, false},
+		{"volume pruned since", "Error: not found", 1, "/data", UpOptions{}, false},
+		{"mounted elsewhere", anonymous, 0, "/other", UpOptions{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, f, errBuf := upFixture(t, yaml, "t-a-1")
+			c := running("t-a-1", "a", "t", map[string]string{project.LabelConfigHash: "stale"})
+			c = strings.Replace(c, `"networks":`, `"mounts":[{"destination":"/t","type":{"tmpfs":{}}},{"destination":"`+tc.target+`","type":{"volume":{"name":"vol-1"}}}],"networks":`, 1)
+			f.On("ls --format json --all", "["+c+"]", 0)
+			f.On("volume inspect vol-1", tc.volume, tc.code)
+			tc.o.Detach = true
+			if code, err := r.Up(context.Background(), tc.o); err != nil || code != 0 {
+				t.Fatalf("up: code=%d err=%v\n%s", code, err, errBuf)
+			}
+			create := f.Call("create --name t-a-1")
+			reused := strings.Contains(create, "--mount type=volume,source=vol-1,target=/data")
+			fresh := strings.Contains(create, "--volume /data")
+			if reused != tc.kept || fresh == tc.kept {
+				t.Fatalf("kept = %v, want %v: %s", reused, tc.kept, create)
+			}
+		})
 	}
 }
 
@@ -454,6 +533,63 @@ services:
 	}
 	if !strings.Contains(errBuf.String(), "t-test-1 exited with code 3") {
 		t.Fatalf("expected exit notice:\n%s", errBuf)
+	}
+}
+
+func TestUpAbortOnContainerExitReturnsExitCode(t *testing.T) {
+	r, f, errBuf := upFixture(t, "name: t\nservices:\n  a:\n    image: docker.io/library/alpine:3.20\n", "t-a-1")
+	f.On("start --attach t-a-1", "boom", 3)
+	code, err := r.Up(context.Background(), UpOptions{AbortOnExit: true})
+	if err != nil || code != 3 {
+		t.Fatalf("up: code=%d err=%v, want 3\n%s", code, err, errBuf)
+	}
+}
+
+func TestAttachPhaseReturnsEarliestExit(t *testing.T) {
+	r, _, _ := upFixture(t, twoServices)
+	start := time.Now()
+	record := func(service string, code int, after time.Duration) *startRecord {
+		s, err := r.Project.GetService(service)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := &startRecord{service: s, exit: make(chan containerExit, 1)}
+		rec.exit <- containerExit{code: code, at: start.Add(after)}
+		return rec
+	}
+	records := []*startRecord{record("web", 137, time.Second), record("db", 3, 0)}
+	code, err := r.attachPhase(context.Background(), UpOptions{AbortOnExit: true}, records, nil)
+	if err != nil || code != 3 {
+		t.Fatalf("code=%d err=%v, want the earliest exit's 3", code, err)
+	}
+	records = []*startRecord{record("web", 137, time.Second), record("db", 3, 0)}
+	if code, _ := r.attachPhase(context.Background(), UpOptions{AbortOnExit: true, ExitCodeFrom: "web"}, records, nil); code != 137 {
+		t.Fatalf("--exit-code-from web = %d, want 137", code)
+	}
+	records = []*startRecord{record("web", 1, 0)}
+	if code, _ := r.attachPhase(context.Background(), UpOptions{}, records, nil); code != 0 {
+		t.Fatalf("without an abort flag up must return 0, got %d", code)
+	}
+}
+
+func TestUpWaitReturnsOnceHealthy(t *testing.T) {
+	r, f, errBuf := upFixture(t, `
+name: t
+services:
+  a:
+    image: docker.io/library/alpine:3.20
+    healthcheck:
+      test: ["CMD", "true"]
+`, "t-a-1")
+	f.OnSequence("ls --format json --all", "[]", "["+running("t-a-1", "a", "t", nil)+"]")
+	if code, err := r.Up(context.Background(), UpOptions{Wait: true}); err != nil || code != 0 {
+		t.Fatalf("up: code=%d err=%v\n%s", code, err, errBuf)
+	}
+	if f.Called("start --attach") || !f.Called("start t-a-1") {
+		t.Fatalf("--wait must start containers detached: %v", f.Calls())
+	}
+	if !strings.Contains(errBuf.String(), "t-a-1  Healthy") {
+		t.Fatalf("expected Healthy step:\n%s", errBuf)
 	}
 }
 
