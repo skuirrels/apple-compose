@@ -199,7 +199,7 @@ func TestUpRecreateKeepsAnonymousVolumes(t *testing.T) {
 			}
 			create := f.Call("create --name t-a-1")
 			reused := strings.Contains(create, "--volume vol-1:/data")
-			fresh := strings.Contains(create, "--volume /data")
+			fresh := f.Called("volume create --label com.apple.container.resource.anonymous ")
 			if reused != tc.kept || fresh == tc.kept {
 				t.Fatalf("kept = %v, want %v: %s", reused, tc.kept, create)
 			}
@@ -261,7 +261,7 @@ services:
 	if _, err := r.Up(context.Background(), UpOptions{Detach: true}); err != nil {
 		t.Fatalf("up: %v\n%s", err, errBuf)
 	}
-	if create := f.Call("create --name t-a-1"); !strings.Contains(create, "--mount type=volume,target=/data,readonly") {
+	if create := f.Call("create --name t-a-1"); !strings.Contains(create, ":/data:ro ") {
 		t.Fatalf("read_only was dropped: %s", create)
 	}
 }

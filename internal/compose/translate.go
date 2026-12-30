@@ -86,7 +86,7 @@ type createSpec struct {
 	oneOff    bool
 	hash      string
 	hostsPath string
-	// anonVolumes are existing anonymous volumes to mount, by target.
+	// anonVolumes are the volumes to mount for unnamed ones, by target.
 	anonVolumes map[string]string
 	// overrides from `run`
 	entrypoint *[]string
@@ -227,8 +227,8 @@ func (r *Runner) createArgs(spec createSpec) ([]string, error) {
 	// Mounts.
 	for _, v := range s.Volumes {
 		if name := spec.anonVolumes[path.Clean(v.Target)]; name != "" && v.Type == "volume" && v.Source == "" {
-			// Like the first creation, this goes through --volume, because
-			// --mount cannot take a target with a comma in it.
+			// This goes through --volume, because --mount cannot take a
+			// target with a comma in it.
 			mount := name + ":" + v.Target
 			if v.ReadOnly {
 				mount += ":ro"

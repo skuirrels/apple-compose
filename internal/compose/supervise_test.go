@@ -268,7 +268,7 @@ func TestSupervisorRestartCountShowsInPs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.createContainer(context.Background(), "t-a-1", args); err != nil {
+	if err := r.createContainer(context.Background(), "t-a-1", args, nil); err != nil {
 		t.Fatal(err)
 	}
 	if n := restartCount("t", "t-a-1"); n != 0 {
