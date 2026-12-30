@@ -155,23 +155,28 @@ func needsRuntime(cmd *cobra.Command) bool {
 	return true
 }
 
-// loadProject reads the compose project for a command, selecting services
-// when the command names some.
-func (a *App) loadProject(ctx context.Context, services []string, withDeps bool) (*types.Project, error) {
+// projectOptions describes the project the global flags select.
+func (a *App) projectOptions() project.Options {
 	profiles := a.g.profiles
 	if len(profiles) == 0 {
 		if env := os.Getenv("COMPOSE_PROFILES"); env != "" {
 			profiles = strings.Split(env, ",")
 		}
 	}
-	p, err := project.Load(ctx, project.Options{
+	return project.Options{
 		ConfigPaths: a.g.files,
 		ProjectName: a.g.projectName,
 		WorkingDir:  a.g.projectDir,
 		EnvFiles:    a.g.envFiles,
 		Profiles:    profiles,
 		AllServices: a.g.allServices,
-	}, a.version)
+	}
+}
+
+// loadProject reads the compose project for a command, selecting services
+// when the command names some.
+func (a *App) loadProject(ctx context.Context, services []string, withDeps bool) (*types.Project, error) {
+	p, err := project.Load(ctx, a.projectOptions(), a.version)
 	if err != nil {
 		return nil, err
 	}

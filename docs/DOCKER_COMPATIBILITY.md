@@ -27,7 +27,7 @@ Docker's side comes from its v5.8.1 source, client and documentation. The Docker
 | 4 | **Fixed** for volumes `up`, `create` and `run` create, if the image has a shell. Docker also fills a volume that exists but is empty. New volume mounted over a directory the image fills | Copies the image's files into the volume | The volume is empty. Directories holding 17 and 90 entries in the image were empty when mounted. This breaks the common `/app/node_modules` pattern | live |
 | 5 | **Fixed**, including `-V`. Anonymous volumes when a container is recreated | Carried over, unless `-V` is given | Replaced by a new empty volume. The old one is orphaned, not deleted | live |
 | 6 | **Fixed**, except that there is still no prompt without `-f`. `rm -f` | Skips running containers; `-f` only skips the prompt | Removes running containers. Without `-f` there is no prompt at all | live; prompt: code |
-| 7 | `config --no-interpolate` | Leaves `${SECRET}` as written | Flag is accepted and ignored, so resolved values are printed, secrets included | client |
+| 7 | **Fixed.** `config --no-interpolate` | Leaves `${SECRET}` as written | Flag is accepted and ignored, so resolved values are printed, secrets included | client |
 | 8 | `COMPOSE_PROFILES` in `.env`, or with spaces (`x, dbg`) | Honoured | Ignored, so profiled services are missing | client |
 | 9 | `COMPOSE_ENV_FILES` | Honoured | Ignored, so variables fall back to defaults | client |
 
@@ -94,7 +94,9 @@ Each attribute was added on its own to a minimal service and dry-run.
 | `ls` | `--filter` |
 | `push` | `--ignore-missing` |
 
-**Accepted but do nothing:** `build --push`, `config --no-interpolate`, `--no-normalize` and `--no-consistency`, `cp --all`, `kill --remove-orphans`, global `--compatibility`. `build --push` matters most: it succeeds without pushing.
+**Accepted but do nothing:** `config --no-normalize` and `--no-consistency`, `cp --all`, `kill --remove-orphans`, global `--compatibility`.
+
+**Fixed since the audit:** `build --push` succeeded without pushing. `push` reported a refused push as `Pushed`, and also tried to push images the project does not build.
 
 **Environment variables not read:** `COMPOSE_ANSI`, `COMPOSE_ENV_FILES`, `COMPOSE_IGNORE_ORPHANS`, `COMPOSE_PARALLEL_LIMIT`, `COMPOSE_PROGRESS`, `COMPOSE_REMOVE_ORPHANS`, `COMPOSE_STATUS_STDOUT` (code).
 
@@ -114,10 +116,9 @@ Each attribute was added on its own to a minimal service and dry-run.
 ## Suggested order of work
 
 1. **Small fixes (8, 9, 10, 11, 12, 19).** Each looks like a change to a few lines.
-2. **`--no-interpolate` (7).** Implement it, or reject the flag until it works.
-3. **`down -v` (14).** The runtime records which volumes a container mounts, so `down -v` can find the anonymous ones.
-4. **Warn on everything dropped.** Compare the parsed service with a list of handled attributes, so new Compose attributes warn by default.
-5. **`ps` output (17, 18).** Match Docker's JSON lines and templates.
+2. **`down -v` (14).** The runtime records which volumes a container mounts, so `down -v` can find the anonymous ones.
+3. **Warn on everything dropped.** Compare the parsed service with a list of handled attributes, so new Compose attributes warn by default.
+4. **`ps` output (17, 18).** Match Docker's JSON lines and templates.
 
 Rows 13 and 21, static addresses and host networking come from the runtime. They need a workaround or clear documentation rather than a simple fix.
 

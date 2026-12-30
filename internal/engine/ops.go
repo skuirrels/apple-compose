@@ -400,6 +400,24 @@ func (e *Engine) Pull(ctx context.Context, ref, platform string, stdout, stderr 
 	return nil
 }
 
+// Push uploads an image to its registry, streaming progress to the writers.
+func (e *Engine) Push(ctx context.Context, ref string, quiet bool, stdout, stderr io.Writer) error {
+	args := []string{"image", "push"}
+	if quiet {
+		// Only the progress goes: the reason for a failure is still wanted.
+		args = append(args, "--progress", "none")
+	}
+	args = append(args, ref)
+	code, err := e.Run(ctx, nil, stdout, stderr, args...)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return &ExitError{Args: args, Code: code, Stderr: "push failed"}
+	}
+	return nil
+}
+
 // Build runs `container build args...` streaming output.
 func (e *Engine) Build(ctx context.Context, stdout, stderr io.Writer, args ...string) error {
 	full := append([]string{"build"}, args...)

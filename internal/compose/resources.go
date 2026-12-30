@@ -206,6 +206,37 @@ func (r *Runner) pull(ctx context.Context, s types.ServiceConfig, image string, 
 	return nil
 }
 
+// PushService pushes the image a service builds, under its own name and every
+// build tag. Like Docker it leaves alone services that build nothing, whose
+// images are someone else's, and those with no image name to push to.
+func (r *Runner) PushService(ctx context.Context, s types.ServiceConfig, quiet bool) error {
+	if s.Build == nil {
+		return nil
+	}
+	if s.Image == "" {
+		r.Console.Warn("service %s: not pushed, because it has no image name", s.Name)
+		return nil
+	}
+	var failed error
+	pushed := map[string]bool{}
+	for _, ref := range append([]string{s.Image}, s.Build.Tags...) {
+		if pushed[ref] {
+			continue
+		}
+		pushed[ref] = true
+		if !quiet {
+			r.Console.Info(" %s Pushing %s", r.Console.Paint("36", "⠿"), ref)
+		}
+		if err := r.Engine.Push(ctx, ref, quiet, r.Console.Err, r.Console.Err); err != nil {
+			r.Console.Fail("Image", ref, "Pushing", err)
+			failed = errors.Join(failed, err)
+			continue
+		}
+		r.Console.Step("Image", ref, "Pushed")
+	}
+	return failed
+}
+
 // BuildService builds a service's image with `container build`.
 func (r *Runner) BuildService(ctx context.Context, s types.ServiceConfig, o ImageOptions) error {
 	b := s.Build

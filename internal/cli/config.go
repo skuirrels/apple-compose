@@ -3,11 +3,15 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/spf13/cobra"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/skuirrels/apple-compose/internal/compose"
 	"github.com/skuirrels/apple-compose/internal/project"
@@ -25,9 +29,24 @@ func (a *App) configCommand() *cobra.Command {
 		Aliases: []string{"convert"},
 		Short:   "Parse, resolve and render compose file in canonical format",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			p, err := a.loadProject(cmd.Context(), args, true)
+			// Everything but the listings below renders the whole file, and
+			// --services needs only its keys, so neither has to resolve it.
+			opts := a.projectOptions()
+			opts.NoInterpolate = noInterpolate
+			listing := volumes || networks || profiles || imgs || hash != ""
+			var p *types.Project
+			var model map[string]any
+			var err error
+			if noInterpolate && (quiet || services || !listing) {
+				model, err = project.LoadModel(cmd.Context(), opts)
+			} else if p, err = project.Load(cmd.Context(), opts, a.version); err == nil {
+				p, err = project.Select(p, args, true)
+			}
 			if err != nil {
 				return err
+			}
+			if model != nil && len(args) > 0 {
+				a.console.Warn("--no-interpolate renders the whole file; the services named are ignored")
 			}
 			out := os.Stdout
 			if output != "" {
@@ -41,6 +60,11 @@ func (a *App) configCommand() *cobra.Command {
 			switch {
 			case quiet:
 				return nil
+			case services && model != nil:
+				svcs, _ := model["services"].(map[string]any)
+				for _, s := range slices.Sorted(maps.Keys(svcs)) {
+					fmt.Fprintln(out, s)
+				}
 			case services:
 				for _, s := range p.ServiceNames() {
 					fmt.Fprintln(out, s)
@@ -85,6 +109,17 @@ func (a *App) configCommand() *cobra.Command {
 					}
 					fmt.Fprintf(out, "%s %s\n", name, h)
 				}
+			case model != nil && format == "json":
+				enc := json.NewEncoder(out)
+				enc.SetIndent("", "  ")
+				return enc.Encode(model)
+			case model != nil:
+				enc := yaml.NewEncoder(out)
+				enc.SetIndent(2)
+				if err := enc.Encode(model); err != nil {
+					return err
+				}
+				return enc.Close()
 			case format == "json":
 				b, err := p.MarshalJSON()
 				if err != nil {
@@ -116,10 +151,9 @@ func (a *App) configCommand() *cobra.Command {
 	f.StringVar(&hash, "hash", "", `Print the service config hash, one per line. Set "service1,service2" or "*"`)
 	f.StringVarP(&output, "output", "o", "", "Save to file (default to stdout)")
 	f.BoolVarP(&quiet, "quiet", "q", false, "Only validate the configuration, don't print anything")
-	f.BoolVar(&noInterpolate, "no-interpolate", false, "Accepted for compatibility")
+	f.BoolVar(&noInterpolate, "no-interpolate", false, "Don't interpolate environment variables")
 	f.BoolVar(&noNormalize, "no-normalize", false, "Accepted for compatibility")
 	f.BoolVar(&noConsist, "no-consistency", false, "Accepted for compatibility")
-	_ = f.MarkHidden("no-interpolate")
 	_ = f.MarkHidden("no-normalize")
 	_ = f.MarkHidden("no-consistency")
 	return cmd
