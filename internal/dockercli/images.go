@@ -279,21 +279,31 @@ func (a *App) historyCommand() *cobra.Command {
 // ignoredBuildSwitches and ignoredBuildFlags are Docker build options the
 // runtime cannot honour. The switches take no value; were they to accept one,
 // `build --load ./app` would lose its build context to the flag.
-var ignoredBuildSwitches = []string{"squash", "compress", "force-rm", "rm", "load", "check"}
+var ignoredBuildSwitches = []string{"squash", "compress", "force-rm", "rm", "load"}
 
-var ignoredBuildFlags = []string{"cache-from", "cache-to", "network", "iidfile", "add-host", "shm-size", "memory", "cpu-shares", "cpu-period", "cpu-quota", "cpuset-cpus", "cpuset-mems", "isolation", "security-opt", "ulimit", "builder", "attest", "provenance", "sbom", "metadata-file", "annotation", "allow", "call"}
+var ignoredBuildFlags = []string{"cache-from", "cache-to", "network", "iidfile", "add-host", "shm-size", "memory", "cpu-shares", "cpu-period", "cpu-quota", "cpuset-cpus", "cpuset-mems", "isolation", "security-opt", "ulimit", "builder", "attest", "provenance", "sbom", "metadata-file", "annotation", "allow"}
 
 func (a *App) buildCommand() *cobra.Command {
 	var (
 		tags, buildArgs, labels, secrets, platforms, sshs []string
 		file, target, progress, output                    string
-		noCache, pull, quiet, push                        bool
+		call                                              string
+		noCache, pull, quiet, push, check                 bool
 	)
 	cmd := &cobra.Command{
 		Use:   "build [OPTIONS] PATH | URL | -",
 		Short: "Build an image from a Dockerfile",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// These ask for a report instead of an image. Ignoring them would
+			// run the whole build, and pass a Dockerfile nothing had checked.
+			if check || call != "build" {
+				flag := "--check"
+				if !check {
+					flag = "--call=" + call
+				}
+				return fmt.Errorf("%s is not supported: the container runtime can only build a Dockerfile, not report on it", flag)
+			}
 			if push && len(tags) == 0 {
 				return fmt.Errorf("--push needs a --tag naming the image to push")
 			}
@@ -392,6 +402,10 @@ func (a *App) buildCommand() *cobra.Command {
 	f.BoolVar(&noCache, "no-cache", false, "Do not use cache when building the image")
 	f.BoolVar(&pull, "pull", false, "Always attempt to pull a newer version of the image")
 	f.BoolVarP(&quiet, "quiet", "q", false, "Suppress the build output")
+	f.BoolVar(&check, "check", false, "Not supported by the container runtime")
+	_ = f.MarkHidden("check")
+	f.StringVar(&call, "call", "build", "Not supported by the container runtime, except for \"build\"")
+	_ = f.MarkHidden("call")
 	f.BoolVar(&push, "push", false, "Push the image to its registry after building")
 	for _, n := range ignoredBuildSwitches {
 		f.Bool(n, false, "Accepted for compatibility with Docker; ignored")
