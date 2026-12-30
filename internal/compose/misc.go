@@ -78,7 +78,8 @@ func (r *Runner) Restart(ctx context.Context, services []string, timeout time.Du
 }
 
 // Rm removes stopped containers; with stop, running ones are stopped first.
-func (r *Runner) Rm(ctx context.Context, services []string, force, stop, volumes bool) error {
+// Without it a running container is never removed.
+func (r *Runner) Rm(ctx context.Context, services []string, stop, volumes bool) error {
 	cs, err := r.containers(ctx, true)
 	if err != nil {
 		return err
@@ -91,8 +92,8 @@ func (r *Runner) Rm(ctx context.Context, services []string, force, stop, volumes
 	}
 	var targets []engine.Container
 	for _, c := range cs {
-		if c.Running() && !stop && !force {
-			r.Console.Warn("container %s is running; use --stop or --force", c.ID)
+		if c.Running() && !stop {
+			r.Console.Warn("container %s is running and was not removed; use --stop to stop it first", c.ID)
 			continue
 		}
 		targets = append(targets, c)

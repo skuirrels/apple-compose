@@ -89,10 +89,10 @@ func TestRestartIncludesDependentsUnlessNoDeps(t *testing.T) {
 	}
 }
 
-func TestRmSkipsRunningUnlessForcedOrStopped(t *testing.T) {
+func TestRmSkipsRunningUnlessStopped(t *testing.T) {
 	r, f, errBuf := upFixture(t, twoServices)
 	f.On("ls --format json --all", "["+running("t-db-1", "db", "t", nil)+","+stopped("t-web-1", "web", "t", nil)+"]", 0)
-	if err := r.Rm(context.Background(), nil, false, false, true); err != nil {
+	if err := r.Rm(context.Background(), nil, false, true); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.Call("delete"); got != "delete --force t-web-1" {
@@ -102,7 +102,7 @@ func TestRmSkipsRunningUnlessForcedOrStopped(t *testing.T) {
 		t.Fatalf("expected warnings:\n%s", errBuf)
 	}
 	f.Reset()
-	if err := r.Rm(context.Background(), nil, false, true, false); err != nil {
+	if err := r.Rm(context.Background(), nil, true, false); err != nil {
 		t.Fatal(err)
 	}
 	if !f.Called("stop --time 10 t-db-1") || f.Call("delete") != "delete --force t-web-1 t-db-1" {

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -27,11 +28,14 @@ import (
 
 // UpOptions configure Up.
 type UpOptions struct {
-	Detach             bool
-	Build              bool
-	NoBuild            bool
-	ForceRecreate      bool
-	NoRecreate         bool
+	Detach        bool
+	Build         bool
+	NoBuild       bool
+	ForceRecreate bool
+	NoRecreate    bool
+	// RenewAnonVolumes gives a recreated container new anonymous volumes
+	// instead of its predecessor's.
+	RenewAnonVolumes   bool
 	AlwaysRecreateDeps bool
 	NoStart            bool
 	RemoveOrphans      bool
@@ -63,8 +67,14 @@ type startRecord struct {
 	container *engine.Container
 	service   types.ServiceConfig
 	started   time.Time
-	// attach is the attached start process when running in the foreground.
-	exit chan int
+	// exit reports the end of the container when running in the foreground.
+	exit chan containerExit
+}
+
+// containerExit is the end of an attached container.
+type containerExit struct {
+	code int
+	at   time.Time
 }
 
 // Up creates and starts the project. It returns the process exit code the
@@ -81,6 +91,11 @@ func (r *Runner) Up(ctx context.Context, o UpOptions) (int, error) {
 		if _, err := r.Project.GetService(o.ExitCodeFrom); err != nil {
 			return 1, fmt.Errorf("--exit-code-from: %w", err)
 		}
+	}
+	if o.Wait && !o.AbortOnExit {
+		// --wait returns once the services are up, which an attached
+		// session never does by itself.
+		o.Detach = true
 	}
 	if err := r.Engine.CheckRunning(ctx); err != nil {
 		return 1, err
@@ -166,6 +181,12 @@ func (r *Runner) Up(ctx context.Context, o UpOptions) (int, error) {
 				mu.Unlock()
 			}
 		}
+		image := ""
+		if !o.NoRecreate {
+			if image, err = r.imageDigest(ctx, s); err != nil {
+				return err
+			}
+		}
 		for n := 1; n <= replicas; n++ {
 			cname := project.ContainerName(r.Project, s, n)
 			cur, exists := byName[cname]
@@ -174,7 +195,7 @@ func (r *Runner) Up(ctx context.Context, o UpOptions) (int, error) {
 				switch {
 				case o.NoRecreate:
 					action = "keep"
-				case o.ForceRecreate || depRecreated || cur.Label(project.LabelConfigHash) != hash:
+				case o.ForceRecreate || depRecreated || cur.Label(project.LabelConfigHash) != hash || imageChanged(cur, image):
 					action = "recreate"
 				default:
 					action = "keep"
@@ -219,6 +240,27 @@ func (r *Runner) Up(ctx context.Context, o UpOptions) (int, error) {
 	return r.attachPhase(ctx, o, records, logs)
 }
 
+// imageDigest returns the digest a service's image reference resolves to
+// locally, or "" when the image is absent, as after a dry-run build.
+func (r *Runner) imageDigest(ctx context.Context, s types.ServiceConfig) (string, error) {
+	img, err := r.Engine.InspectImage(ctx, project.ImageName(r.Project, s))
+	if errors.Is(err, engine.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return img.Configuration.Descriptor.Digest, nil
+}
+
+// imageChanged reports whether a container was created from a different image
+// than its reference now names, because the tag was rebuilt or pulled since.
+// An unknown digest on either side is not a change.
+func imageChanged(c engine.Container, digest string) bool {
+	was := c.Configuration.Image.Descriptor.Digest
+	return was != "" && digest != "" && was != digest
+}
+
 // applyContainer brings one replica to the desired state.
 func (r *Runner) applyContainer(ctx, bg context.Context, s types.ServiceConfig, number int, name, hash, action string, cur *engine.Container, exists bool, o UpOptions, logs *ui.PrefixSet) (*startRecord, error) {
 	attached := logs != nil
@@ -240,6 +282,13 @@ func (r *Runner) applyContainer(ctx, bg context.Context, s types.ServiceConfig, 
 		}
 		return r.startContainer(ctx, bg, s, name, o, logs, "Started")
 	case "recreate":
+		var anon map[string]string
+		if !o.RenewAnonVolumes {
+			var err error
+			if anon, err = r.anonymousVolumes(ctx, s, cur); err != nil {
+				return nil, err
+			}
+		}
 		if cur.Running() {
 			if err := r.stopContainers(ctx, []engine.Container{*cur}, o.Timeout); err != nil {
 				return nil, err
@@ -248,7 +297,7 @@ func (r *Runner) applyContainer(ctx, bg context.Context, s types.ServiceConfig, 
 		if err := r.Engine.Delete(ctx, []string{name}, true); err != nil {
 			return nil, err
 		}
-		if err := r.createContainer(ctx, s, number, name, hash); err != nil {
+		if err := r.createContainer(ctx, s, number, name, hash, anon); err != nil {
 			return nil, err
 		}
 		if o.NoStart {
@@ -257,7 +306,7 @@ func (r *Runner) applyContainer(ctx, bg context.Context, s types.ServiceConfig, 
 		}
 		return r.startContainer(ctx, bg, s, name, o, logs, "Recreated")
 	default:
-		if err := r.createContainer(ctx, s, number, name, hash); err != nil {
+		if err := r.createContainer(ctx, s, number, name, hash, nil); err != nil {
 			return nil, err
 		}
 		if o.NoStart {
@@ -268,13 +317,45 @@ func (r *Runner) applyContainer(ctx, bg context.Context, s types.ServiceConfig, 
 	}
 }
 
-// createContainer translates and creates one replica.
-func (r *Runner) createContainer(ctx context.Context, s types.ServiceConfig, number int, name, hash string) error {
+// anonymousVolumes returns the anonymous volumes of the container being
+// replaced, by mount target, so its successor keeps their data as Docker's
+// does. Only targets the service still declares without a source count, and
+// only volumes that still exist and that the runtime named itself: a named
+// volume the service has stopped using is not carried over.
+func (r *Runner) anonymousVolumes(ctx context.Context, s types.ServiceConfig, cur *engine.Container) (map[string]string, error) {
+	mounted := cur.VolumeMounts()
+	out := map[string]string{}
+	for _, v := range s.Volumes {
+		if v.Type != "volume" || v.Source != "" {
+			continue
+		}
+		target := path.Clean(v.Target)
+		name := mounted[target]
+		if name == "" {
+			continue
+		}
+		vol, err := r.Engine.InspectVolume(ctx, name)
+		if errors.Is(err, engine.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if vol.Anonymous() {
+			out[target] = name
+		}
+	}
+	return out, nil
+}
+
+// createContainer translates and creates one replica. anon holds the
+// anonymous volumes it takes over from the container it replaces.
+func (r *Runner) createContainer(ctx context.Context, s types.ServiceConfig, number int, name, hash string, anon map[string]string) error {
 	hostsPath, err := r.hostsPathFor(name)
 	if err != nil {
 		return err
 	}
-	args, err := r.createArgs(createSpec{service: s, name: name, number: number, hash: hash, hostsPath: hostsPath})
+	args, err := r.createArgs(createSpec{service: s, name: name, number: number, hash: hash, hostsPath: hostsPath, anonVolumes: anon})
 	if err != nil {
 		return err
 	}
@@ -315,7 +396,7 @@ func (r *Runner) startContainer(ctx, bg context.Context, s types.ServiceConfig, 
 	clearStopped(r.Project.Name, []string{name})
 	switch {
 	case logs != nil:
-		rec.exit = make(chan int, 1)
+		rec.exit = make(chan containerExit, 1)
 		w := logs.Writer(s.Name)
 		// The foreground session restarts this container itself; the
 		// project's supervisor, if any, must leave it alone meanwhile.
@@ -355,7 +436,7 @@ func (r *Runner) startContainer(ctx, bg context.Context, s types.ServiceConfig, 
 // attachLoop runs `container start --attach` for a container, re-running it
 // when the service's restart policy asks for it, and reports the final exit
 // code on done.
-func (r *Runner) attachLoop(ctx context.Context, s types.ServiceConfig, name string, w io.Writer, done chan<- int, o UpOptions) {
+func (r *Runner) attachLoop(ctx context.Context, s types.ServiceConfig, name string, w io.Writer, done chan<- containerExit, o UpOptions) {
 	tracked := r.trackExit(name)
 	defer clearForeground(r.Project.Name, []string{name})
 	for restarted := false; ; restarted = true {
@@ -373,6 +454,7 @@ func (r *Runner) attachLoop(ctx context.Context, s types.ServiceConfig, name str
 		if p, ok := w.(interface{ Flush() }); ok {
 			p.Flush()
 		}
+		ended := containerExit{code: code, at: time.Now()}
 		r.recordExit(name, code)
 		select {
 		case tracked <- code:
@@ -382,13 +464,13 @@ func (r *Runner) attachLoop(ctx context.Context, s types.ServiceConfig, name str
 			if ctx.Err() == nil {
 				r.Console.Info("%s exited with code %d", name, code)
 			}
-			done <- code
+			done <- ended
 			return
 		}
 		r.Console.Info("%s exited with code %d, restarting (%s)", name, code, s.Restart)
 		select {
 		case <-ctx.Done():
-			done <- code
+			done <- ended
 			return
 		case <-time.After(time.Second):
 		}
@@ -418,15 +500,15 @@ func (r *Runner) refreshWhenRunning(ctx context.Context, name string, since time
 
 // followExisting streams logs from a container that was already running.
 func (r *Runner) followExisting(ctx context.Context, s types.ServiceConfig, c *engine.Container, logs *ui.PrefixSet, o UpOptions) *startRecord {
-	rec := &startRecord{service: s, container: c, started: c.Status.StartedDate, exit: make(chan int, 1)}
+	rec := &startRecord{service: s, container: c, started: c.Status.StartedDate, exit: make(chan containerExit, 1)}
 	w := logs.Writer(s.Name)
 	go func() {
 		code := r.followLogs(ctx, c.ID, w)
-		done := code
+		ended := containerExit{code: code, at: time.Now()}
 		if ctx.Err() == nil {
 			r.Console.Info("%s exited", c.ID)
 		}
-		rec.exit <- done
+		rec.exit <- ended
 	}()
 	return rec
 }
@@ -725,27 +807,35 @@ func (r *Runner) attachPhase(ctx context.Context, o UpOptions, records []*startR
 	defer signal.Stop(sigs)
 
 	type exited struct {
-		rec  *startRecord
-		code int
+		rec *startRecord
+		containerExit
 	}
 	exits := make(chan exited, len(records))
 	for _, rec := range records {
 		go func(rec *startRecord) {
-			code := <-rec.exit
-			exits <- exited{rec, code}
+			exits <- exited{rec, <-rec.exit}
 		}(rec)
 	}
 	remaining := len(records)
 	exitCode := 0
 	codes := map[string]int{}
-	abort := false
+	// first is the earliest exit. Containers that end close together may be
+	// reported in either order, so their exit times decide.
+	var first *containerExit
+	record := func(e exited) {
+		remaining--
+		codes[e.rec.service.Name] = e.code
+		if first == nil || e.at.Before(first.at) {
+			first = &e.containerExit
+		}
+	}
+	abort, exitAborted := false, false
 	for remaining > 0 && !abort {
 		select {
 		case e := <-exits:
-			remaining--
-			codes[e.rec.service.Name] = e.code
+			record(e)
 			if o.AbortOnExit {
-				abort = true
+				abort, exitAborted = true, true
 			}
 		case <-sigs:
 			r.Console.Info("Gracefully stopping... (press Ctrl+C again to force)")
@@ -770,17 +860,20 @@ func (r *Runner) attachPhase(ctx context.Context, o UpOptions, records []*startR
 		for remaining > 0 {
 			select {
 			case e := <-exits:
-				remaining--
-				codes[e.rec.service.Name] = e.code
+				record(e)
 			case <-deadline:
 				remaining = 0
 			}
 		}
 	}
-	if o.ExitCodeFrom != "" {
+	switch {
+	case o.ExitCodeFrom != "":
 		if code, ok := codes[o.ExitCodeFrom]; ok {
 			exitCode = code
 		}
+	case exitAborted:
+		// The container that ended the session decides its exit code.
+		exitCode = first.code
 	}
 	return exitCode, nil
 }

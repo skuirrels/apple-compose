@@ -64,6 +64,16 @@ func TestCommandsReachTheRuntimeWithTheRightArguments(t *testing.T) {
 	}
 }
 
+func TestRmForceLeavesRunningContainersAlone(t *testing.T) {
+	f, dir := cliFixture(t)
+	if code := Execute("test", []string{"--project-directory", dir, "rm", "-f"}); code != 0 {
+		t.Fatalf("exit %d, calls %v", code, f.Calls())
+	}
+	if f.Called("delete") || f.Called("stop") {
+		t.Fatalf("-f only skips confirmation, it must not remove a running container: %v", f.Calls())
+	}
+}
+
 func TestScaleRejectsMalformedValues(t *testing.T) {
 	_, dir := cliFixture(t)
 	if code := Execute("test", []string{"--project-directory", dir, "up", "--scale", "web"}); code == 0 {
