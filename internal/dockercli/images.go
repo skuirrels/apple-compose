@@ -3,6 +3,7 @@ package dockercli
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -275,20 +276,30 @@ func (a *App) historyCommand() *cobra.Command {
 	return a.unsupported("history", "Show the history of an image", "the container runtime does not expose layer history; use `image inspect`")
 }
 
-// ignoredBuildFlags are Docker build options the runtime cannot honour.
-var ignoredBuildFlags = []string{"cache-from", "cache-to", "network", "squash", "iidfile", "add-host", "shm-size", "memory", "cpu-shares", "cpu-period", "cpu-quota", "cpuset-cpus", "cpuset-mems", "isolation", "security-opt", "ulimit", "compress", "force-rm", "rm", "builder", "attest", "provenance", "sbom", "load", "push", "metadata-file", "annotation", "allow", "call", "check"}
+// ignoredBuildSwitches and ignoredBuildFlags are Docker build options the
+// runtime cannot honour. The switches take no value; were they to accept one,
+// `build --load ./app` would lose its build context to the flag.
+var ignoredBuildSwitches = []string{"squash", "compress", "force-rm", "rm", "load", "check"}
+
+var ignoredBuildFlags = []string{"cache-from", "cache-to", "network", "iidfile", "add-host", "shm-size", "memory", "cpu-shares", "cpu-period", "cpu-quota", "cpuset-cpus", "cpuset-mems", "isolation", "security-opt", "ulimit", "builder", "attest", "provenance", "sbom", "metadata-file", "annotation", "allow", "call"}
 
 func (a *App) buildCommand() *cobra.Command {
 	var (
 		tags, buildArgs, labels, secrets, platforms, sshs []string
 		file, target, progress, output                    string
-		noCache, pull, quiet                              bool
+		noCache, pull, quiet, push                        bool
 	)
 	cmd := &cobra.Command{
 		Use:   "build [OPTIONS] PATH | URL | -",
 		Short: "Build an image from a Dockerfile",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if push && len(tags) == 0 {
+				return fmt.Errorf("--push needs a --tag naming the image to push")
+			}
+			if push && output != "" {
+				return fmt.Errorf("--push and --output cannot be used together")
+			}
 			bargs := []string{"build"}
 			for _, t := range tags {
 				bargs = append(bargs, "--tag", t)
@@ -337,6 +348,7 @@ func (a *App) buildCommand() *cobra.Command {
 				bargs = append(bargs, "--progress", progress)
 			}
 			a.ignored(cmd, ignoredBuildFlags...)
+			a.ignored(cmd, ignoredBuildSwitches...)
 			context := "."
 			if len(args) == 1 {
 				context = args[0]
@@ -344,7 +356,26 @@ func (a *App) buildCommand() *cobra.Command {
 			if context == "-" {
 				return fmt.Errorf("building from stdin is not supported by the container runtime")
 			}
-			return a.exec(append(bargs, context)...)
+			bargs = append(bargs, context)
+			if !push {
+				return a.exec(bargs...)
+			}
+			if err := a.runAttached(cmd.Context(), bargs...); err != nil {
+				return err
+			}
+			for i, t := range tags {
+				if slices.Contains(tags[:i], t) {
+					continue
+				}
+				pargs := []string{"image", "push"}
+				if quiet {
+					pargs = append(pargs, "--progress", "none")
+				}
+				if err := a.runAttached(cmd.Context(), append(pargs, t)...); err != nil {
+					return err
+				}
+			}
+			return nil
 		},
 	}
 	f := cmd.Flags()
@@ -361,6 +392,11 @@ func (a *App) buildCommand() *cobra.Command {
 	f.BoolVar(&noCache, "no-cache", false, "Do not use cache when building the image")
 	f.BoolVar(&pull, "pull", false, "Always attempt to pull a newer version of the image")
 	f.BoolVarP(&quiet, "quiet", "q", false, "Suppress the build output")
+	f.BoolVar(&push, "push", false, "Push the image to its registry after building")
+	for _, n := range ignoredBuildSwitches {
+		f.Bool(n, false, "Accepted for compatibility with Docker; ignored")
+		_ = f.MarkHidden(n)
+	}
 	for _, n := range ignoredBuildFlags {
 		f.StringArray(n, nil, "Accepted for compatibility with Docker; ignored")
 		_ = f.MarkHidden(n)
