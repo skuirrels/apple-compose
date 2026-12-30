@@ -124,6 +124,6 @@ Rows 13 and 21, static addresses and host networking come from the runtime. They
 
 ## Not covered
 
-- The end-to-end suite was not run: it needs `alpine:3.20` and `nginx:alpine`, which were not present locally.
+- The end-to-end suite was not part of the audit. It has since passed on runtime 1.8.0 with the fixes above, but has no tests for filling volumes, `config --no-interpolate` or pushing. A push to a real registry is untested.
 - `--abort-on-container-exit` still returns 0 when the first container to exit was already running before `up`: the runtime gives no exit code for a container it was not attached to.
 - `watch`, the `apple-docker` front end, multi-platform images and performance were not assessed.
