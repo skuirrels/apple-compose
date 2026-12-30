@@ -2,6 +2,7 @@ package dockercli
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -48,6 +49,24 @@ func TestIgnoredBuildSwitchesLeaveTheContextAlone(t *testing.T) {
 		h := newHarness(t)
 		if code := h.run("build", "--"+n, "./app"); code != 0 || h.execd() != "build ./app" {
 			t.Errorf("--%s: exit %d, ran %q", n, code, h.execd())
+		}
+	}
+}
+
+func TestBuildReportsAreRefusedWithoutBuilding(t *testing.T) {
+	for _, flag := range []string{"--check", "--call=check", "--call=outline"} {
+		h := newHarness(t)
+		if code := h.run("build", flag, "./app"); code == 0 || h.execd() != "" || h.fake.Called("build") {
+			t.Errorf("%s: exit %d, ran %q", flag, code, h.execd())
+		}
+		if !strings.Contains(h.err.String(), flag+" is not supported") {
+			t.Errorf("%s: message %q", flag, h.err)
+		}
+	}
+	for _, flag := range []string{"--check=false", "--call=build"} {
+		h := newHarness(t)
+		if code := h.run("build", flag, "./app"); code != 0 || h.execd() != "build ./app" {
+			t.Errorf("%s: exit %d, ran %q", flag, code, h.execd())
 		}
 	}
 }
