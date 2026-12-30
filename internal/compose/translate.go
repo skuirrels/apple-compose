@@ -227,7 +227,13 @@ func (r *Runner) createArgs(spec createSpec) ([]string, error) {
 	// Mounts.
 	for _, v := range s.Volumes {
 		if name := spec.anonVolumes[path.Clean(v.Target)]; name != "" && v.Type == "volume" && v.Source == "" {
-			add("--mount", mountSpec("volume", name, v.Target, v.ReadOnly))
+			// Like the first creation, this goes through --volume, because
+			// --mount cannot take a target with a comma in it.
+			mount := name + ":" + v.Target
+			if v.ReadOnly {
+				mount += ":ro"
+			}
+			add("--volume", mount)
 			continue
 		}
 		m, err := r.mountArg(s, v)
@@ -509,6 +515,9 @@ func (r *Runner) mountArg(s types.ServiceConfig, v types.ServiceVolumeConfig) ([
 		return bindArgs(src, v.Target, v.ReadOnly), nil
 	case "volume":
 		if v.Source == "" {
+			if v.ReadOnly {
+				return []string{"--mount", "type=volume,target=" + v.Target + ",readonly"}, nil
+			}
 			return []string{"--volume", v.Target}, nil
 		}
 		if dir, ok, err := r.bindBackedVolume(v.Source); err != nil {

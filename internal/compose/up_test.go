@@ -198,12 +198,71 @@ func TestUpRecreateKeepsAnonymousVolumes(t *testing.T) {
 				t.Fatalf("up: code=%d err=%v\n%s", code, err, errBuf)
 			}
 			create := f.Call("create --name t-a-1")
-			reused := strings.Contains(create, "--mount type=volume,source=vol-1,target=/data")
+			reused := strings.Contains(create, "--volume vol-1:/data")
 			fresh := strings.Contains(create, "--volume /data")
 			if reused != tc.kept || fresh == tc.kept {
 				t.Fatalf("kept = %v, want %v: %s", reused, tc.kept, create)
 			}
 		})
+	}
+}
+
+func TestUpKeepsOldContainerWhenReplacementIsInvalid(t *testing.T) {
+	r, f, _ := upFixture(t, `
+name: t
+services:
+  a:
+    image: docker.io/library/alpine:3.20
+    volumes:
+      - /data
+      - {type: bind, source: /nonexistent/apple-compose, target: /src, bind: {create_host_path: false}}
+`, "t-a-1")
+	f.On("ls --format json --all", "["+running("t-a-1", "a", "t", map[string]string{project.LabelConfigHash: "stale"})+"]", 0)
+	if _, err := r.Up(context.Background(), UpOptions{Detach: true}); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("expected the missing bind source to fail, got %v", err)
+	}
+	if f.Called("stop") || f.Called("delete") {
+		t.Fatalf("the old container must survive a service that cannot be created: %v", f.Calls())
+	}
+}
+
+func TestCarriedAnonymousVolumeKeepsCommaAndReadOnly(t *testing.T) {
+	r, _, _ := upFixture(t, `
+name: t
+services:
+  a:
+    image: docker.io/library/alpine:3.20
+    volumes:
+      - "/da,ta"
+      - {type: volume, target: /ro, read_only: true}
+`)
+	s, _ := r.Project.GetService("a")
+	args, err := r.containerArgs(s, 1, "t-a-1", "h", map[string]string{"/da,ta": "vol-1", "/ro": "vol-2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(args, " ")
+	for _, want := range []string{"--volume vol-1:/da,ta ", "--volume vol-2:/ro:ro "} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q: %s", want, got)
+		}
+	}
+}
+
+func TestReadOnlyAnonymousVolumeIsReadOnlyFromTheStart(t *testing.T) {
+	r, f, errBuf := upFixture(t, `
+name: t
+services:
+  a:
+    image: docker.io/library/alpine:3.20
+    volumes:
+      - {type: volume, target: /data, read_only: true}
+`, "t-a-1")
+	if _, err := r.Up(context.Background(), UpOptions{Detach: true}); err != nil {
+		t.Fatalf("up: %v\n%s", err, errBuf)
+	}
+	if create := f.Call("create --name t-a-1"); !strings.Contains(create, "--mount type=volume,target=/data,readonly") {
+		t.Fatalf("read_only was dropped: %s", create)
 	}
 }
 
