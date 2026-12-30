@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -321,13 +323,27 @@ func (e *Engine) InspectVolume(ctx context.Context, name string) (*Volume, error
 func (e *Engine) CreateVolume(ctx context.Context, name string, labels, opts map[string]string) error {
 	args := []string{"volume", "create"}
 	for _, k := range slices.Sorted(maps.Keys(labels)) {
-		args = append(args, "--label", k+"="+labels[k])
+		label := k
+		if labels[k] != "" {
+			label += "=" + labels[k]
+		}
+		// Without a value there is no "=" either: runtime 1.8.0 would keep
+		// it in the key.
+		args = append(args, "--label", label)
 	}
 	for _, k := range slices.Sorted(maps.Keys(opts)) {
 		args = append(args, "--opt", k+"="+opts[k])
 	}
 	_, err := e.Mutate(ctx, append(args, name)...)
 	return err
+}
+
+// NewVolumeName makes up a name for a volume created without one, in the form
+// Docker uses.
+func NewVolumeName() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
 // DeleteVolume removes a named volume.

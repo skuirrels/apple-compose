@@ -161,7 +161,7 @@ services:
 	}
 }
 
-func TestEmptyVolumeUsesServicePlatform(t *testing.T) {
+func TestVolumeInitUsesServicePlatform(t *testing.T) {
 	r, _ := loadRunner(t, "name: t\nservices:\n  sql:\n    image: mcr.microsoft.com/mssql/server:2022-latest\n    platform: linux/amd64\n    volumes: [\"data:/var/opt/mssql\"]\nvolumes:\n  data: {}\n", nil)
 	f := withFake(t, r)
 	f.On("image inspect", `[{"id":"x","configuration":{"name":"mcr.microsoft.com/mssql/server:2022-latest"}}]`, 0)
@@ -169,8 +169,9 @@ func TestEmptyVolumeUsesServicePlatform(t *testing.T) {
 	if err := r.EnsureVolumes(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	got := f.Call("run --rm")
-	if !strings.Contains(got, "--user 0:0") || !strings.Contains(got, "--platform linux/amd64 --entrypoint /bin/sh mcr.microsoft.com/mssql/server:2022-latest -c ") || !strings.HasSuffix(got, " sh /.apple-compose-volume /var/opt/mssql") {
-		t.Fatalf("emptying must run as root on the image's platform and chown to the mount point's owner: %q", got)
+	// The script spans lines, so the call does too.
+	got := strings.Join(f.Calls(), "\n")
+	if !strings.Contains(got, "--user 0:0") || !strings.Contains(got, "--platform linux/amd64 --entrypoint /bin/sh mcr.microsoft.com/mssql/server:2022-latest -c ") || !strings.HasSuffix(got, " sh /.apple-compose-volume/0 /var/opt/mssql copy") {
+		t.Fatalf("preparing must run as root on the image's platform and chown to the mount point's owner: %q", got)
 	}
 }

@@ -8,6 +8,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/compose-spec/compose-go/v2/types"
+
 	"github.com/skuirrels/apple-compose/internal/engine"
 	"github.com/skuirrels/apple-compose/internal/project"
 	"github.com/skuirrels/apple-compose/internal/ui"
@@ -87,9 +89,6 @@ func (r *Runner) Run(ctx context.Context, o RunOptions) (int, error) {
 	if err := r.EnsureImage(ctx, s, ImageOptions{Build: o.Build, Pull: o.Pull, Quiet: o.QuietPull}); err != nil {
 		return 1, err
 	}
-	if err := r.EnsureVolumes(ctx); err != nil {
-		return 1, err
-	}
 	if !o.NoDeps && len(s.GetDependencies()) > 0 {
 		deps, err := r.Project.WithSelectedServices(s.GetDependencies())
 		if err != nil {
@@ -99,6 +98,15 @@ func (r *Runner) Run(ctx context.Context, o RunOptions) (int, error) {
 		if _, err := sub.Up(ctx, UpOptions{Detach: true, QuietPull: o.QuietPull, Build: o.Build, Pull: o.Pull, RemoveOrphans: o.RemoveOrphans}); err != nil {
 			return 1, err
 		}
+	}
+	// Volumes only other services mount wait for those services, whose images
+	// may not be here yet.
+	own, err := r.Project.WithSelectedServices([]string{o.Service}, types.IgnoreDependencies)
+	if err != nil {
+		return 1, err
+	}
+	if err := New(r.Engine, own, r.Console, r.Version).EnsureVolumes(ctx); err != nil {
+		return 1, err
 	}
 	name := o.Name
 	if name == "" {
@@ -139,12 +147,17 @@ func (r *Runner) Run(ctx context.Context, o RunOptions) (int, error) {
 	}
 	hash, _ := ServiceHash(s)
 	spec.hash = hash
+	anon, fresh := planAnonymousVolumes(s, nil)
+	spec.anonVolumes = anon
 	args, err := r.createArgs(spec)
 	if err != nil {
 		return 1, err
 	}
-	if _, err := r.Engine.Create(ctx, args...); err != nil {
+	if err := r.createAnonymousVolumes(ctx, s, fresh); err != nil {
 		return 1, err
+	}
+	if _, err := r.Engine.Create(ctx, args...); err != nil {
+		return 1, r.discardVolumes(ctx, fresh, err)
 	}
 	if err := r.RefreshHosts(ctx, name); err != nil {
 		return 1, err
@@ -172,6 +185,10 @@ func (r *Runner) Run(ctx context.Context, o RunOptions) (int, error) {
 	r.recordExit(name, code)
 	if o.Remove {
 		_ = r.Engine.Delete(context.Background(), []string{name}, true)
+		// Like Docker, --rm takes the container's anonymous volumes along.
+		for _, v := range fresh {
+			_ = r.Engine.DeleteVolume(context.Background(), v.name)
+		}
 	}
 	return code, err
 }

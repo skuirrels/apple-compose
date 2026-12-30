@@ -66,7 +66,8 @@ func (r *Runner) EnsureNetworks(ctx context.Context) error {
 	return nil
 }
 
-// EnsureVolumes creates the project's named volumes that do not exist yet.
+// EnsureVolumes creates the project's named volumes that do not exist yet and
+// fills them from the images of the services that mount them.
 func (r *Runner) EnsureVolumes(ctx context.Context) error {
 	p := r.Project
 	for _, key := range slices.Sorted(maps.Keys(p.Volumes)) {
@@ -78,6 +79,12 @@ func (r *Runner) EnsureVolumes(ctx context.Context) error {
 		if _, bind, err := r.bindBackedVolume(key); err != nil {
 			return err
 		} else if bind {
+			continue
+		}
+		users := r.volumeUsers(key, name)
+		if len(users) == 0 && r.mountedByDisabled(key) {
+			// Only the image of a service that mounts it can fill the volume,
+			// so it is created along with that service.
 			continue
 		}
 		existing, err := r.Engine.InspectVolume(ctx, name)
@@ -112,56 +119,11 @@ func (r *Runner) EnsureVolumes(ctx context.Context) error {
 			return err
 		}
 		r.Console.Step("Volume", name, "Created")
-		if err := r.emptyVolume(ctx, key, name); err != nil {
-			r.warnOnce("lostfound:"+name, "volume %s: could not remove lost+found (%v); images that require an empty data directory, such as postgres, may refuse to initialise", name, err)
+		if err := r.fillNamedVolume(ctx, name, users); err != nil {
+			return err
 		}
 	}
 	return nil
-}
-
-// volumeInitScript prepares a fresh volume the way Docker does: the
-// lost+found directory of the ext4 image goes, and the volume root takes the
-// ownership and mode of the directory it is mounted over in the image, so
-// images that run as a non-root user (SQL Server, for one) can write to it.
-const volumeInitScript = `rmdir "$1/lost+found" 2>/dev/null; if [ -d "$2" ]; then chown "$(stat -c %u:%g "$2")" "$1" && chmod "$(stat -c %a "$2")" "$1"; fi`
-
-// emptyVolume runs volumeInitScript on a new volume with the first image that
-// mounts it, as root, so nothing extra is pulled. Images without a shell fall
-// back to a plain rmdir.
-func (r *Runner) emptyVolume(ctx context.Context, key, name string) error {
-	image, platform, target := "", "", ""
-	for _, svcName := range r.Project.ServiceNames() {
-		s, _ := r.Project.GetService(svcName)
-		for _, v := range s.Volumes {
-			if v.Type == "volume" && v.Source == key {
-				image = project.ImageName(r.Project, s)
-				platform = s.Platform
-				target = v.Target
-				break
-			}
-		}
-		if image != "" {
-			break
-		}
-	}
-	if image == "" || r.Engine.DryRun {
-		return nil
-	}
-	if ok, err := r.Engine.HasImage(ctx, image); err != nil || !ok {
-		return fmt.Errorf("image %s is not available yet", image)
-	}
-	base := []string{"run", "--rm", "--network", "none", "--no-dns", "--user", "0:0",
-		"--mount", mountSpec("volume", name, "/.apple-compose-volume", false)}
-	if platform != "" {
-		base = append(base, "--platform", platform)
-	}
-	args := append(append([]string{}, base...), "--entrypoint", "/bin/sh", image, "-c", volumeInitScript, "sh", "/.apple-compose-volume", target)
-	if _, err := r.Engine.Mutate(ctx, args...); err == nil {
-		return nil
-	}
-	args = append(base, "--entrypoint", "rmdir", image, "/.apple-compose-volume/lost+found")
-	_, err := r.Engine.Mutate(ctx, args...)
-	return err
 }
 
 // PullPolicy decides how an image is obtained before a container is created.

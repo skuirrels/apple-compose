@@ -4,7 +4,7 @@ Audited on 30 December 2026: apple-compose v0.7.2 (built from `bb5550b`) against
 
 **Verdict.** File parsing is close to identical, because both tools use compose-go. The gaps are in what happens after parsing: when containers are recreated, how volumes are filled, which exit codes come back, and attributes that are dropped without a warning. Several of these give a wrong result while reporting success.
 
-**Update, same day.** Rows 1, 2, 3, 5 and 6 were fixed after the audit and are marked **Fixed**. The rows describe v0.7.2 as audited.
+**Update, same day.** Rows 1 to 6 were fixed after the audit and are marked **Fixed**. The rows describe v0.7.2 as audited.
 
 ## How each claim was checked
 
@@ -24,7 +24,7 @@ Docker's side comes from its v5.8.1 source, client and documentation. The Docker
 | 1 | **Fixed.** Image changes under the same tag | Recreates the container when the image digest differs | Keeps the old container and reports `Running`. Only the config hash is compared ([hash.go](../internal/compose/hash.go), [up.go](../internal/compose/up.go)), and the hash leaves out `build` | live, by retagging an image. `up --build` and `pull` then `up` take the same path (code) |
 | 2 | **Fixed.** `up --abort-on-container-exit` | Returns the exit code of the first container to exit | Returns 0 unless `--exit-code-from` is given. A container that exited 3 gave 0, so a failing CI job passes | live |
 | 3 | **Fixed**, by detaching; Docker also streams logs until ready. `up --wait` without `-d` | Returns once services are running or healthy | Reports `Healthy`, then stays attached until interrupted. The flag's help says it implies detached mode, but nothing sets it | live |
-| 4 | New volume mounted over a directory the image fills | Copies the image's files into the volume | The volume is empty. Directories holding 17 and 90 entries in the image were empty when mounted. This breaks the common `/app/node_modules` pattern | live |
+| 4 | **Fixed** for volumes `up`, `create` and `run` create, if the image has a shell. Docker also fills a volume that exists but is empty. New volume mounted over a directory the image fills | Copies the image's files into the volume | The volume is empty. Directories holding 17 and 90 entries in the image were empty when mounted. This breaks the common `/app/node_modules` pattern | live |
 | 5 | **Fixed**, including `-V`. Anonymous volumes when a container is recreated | Carried over, unless `-V` is given | Replaced by a new empty volume. The old one is orphaned, not deleted | live |
 | 6 | **Fixed**, except that there is still no prompt without `-f`. `rm -f` | Skips running containers; `-f` only skips the prompt | Removes running containers. Without `-f` there is no prompt at all | live; prompt: code |
 | 7 | `config --no-interpolate` | Leaves `${SECRET}` as written | Flag is accepted and ignored, so resolved values are printed, secrets included | client |
@@ -67,7 +67,7 @@ Each attribute was added on its own to a minimal service and dry-run.
 - Resources: `blkio_config`, `cpu_percent`, `cpu_period`, `cpu_quota`, `cpu_rt_runtime`, `cpu_shares`, `mem_reservation`, `mem_swappiness`, `oom_kill_disable`, `oom_score_adj`, `deploy.resources.limits.pids`, `deploy.resources.reservations`
 - Behaviour: `attach`, `deploy.restart_policy`, `logging`, `models`, `stdin_open`, `use_api_socket`
 - Networking: `ipv4_address`, `link_local_ips`, `interface_name`, `gw_priority`, `driver_opts`, `enable_ipv6`, `attachable`, `ipam` gateway
-- Storage: volume `subpath`, `nocopy` and `driver`, bind `propagation` and `selinux`, `storage_opt`, secret `uid` and `mode`
+- Storage: volume `subpath` and `driver`, bind `propagation` and `selinux`, `storage_opt`, secret `uid` and `mode`
 - Build: `entitlements`, `extra_hosts`, `isolation`, `network`, `no_cache_filter`, `privileged`, `provenance`, `sbom`, `ulimits`
 - Other: `annotations`, `credential_spec`, `device_cgroup_rules`, `external_links`, `isolation`, `uts`
 
@@ -115,7 +115,7 @@ Each attribute was added on its own to a minimal service and dry-run.
 
 1. **Small fixes (8, 9, 10, 11, 12, 19).** Each looks like a change to a few lines.
 2. **`--no-interpolate` (7).** Implement it, or reject the flag until it works.
-3. **Other volume gaps (4, 14).** `volumeInitScript` already runs the image against each new named volume, so it could copy the directory's contents too. The runtime records which volumes a container mounts, so `down -v` can find the anonymous ones.
+3. **`down -v` (14).** The runtime records which volumes a container mounts, so `down -v` can find the anonymous ones.
 4. **Warn on everything dropped.** Compare the parsed service with a list of handled attributes, so new Compose attributes warn by default.
 5. **`ps` output (17, 18).** Match Docker's JSON lines and templates.
 

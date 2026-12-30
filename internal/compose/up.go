@@ -106,7 +106,7 @@ func (r *Runner) Up(ctx context.Context, o UpOptions) (int, error) {
 	if err := r.EnsureNetworks(ctx); err != nil {
 		return 1, err
 	}
-	// Images come before volumes: a fresh volume is emptied with the first
+	// Images come before volumes: a fresh volume is filled from the first
 	// image that mounts it.
 	imgOpts := ImageOptions{Build: o.Build, NoBuild: o.NoBuild, Pull: o.Pull, Quiet: o.QuietPull}
 	for _, name := range serviceOrder(r.Project, r.Project.ServiceNames()) {
@@ -282,28 +282,32 @@ func (r *Runner) applyContainer(ctx, bg context.Context, s types.ServiceConfig, 
 		}
 		return r.startContainer(ctx, bg, s, name, o, logs, "Started")
 	case "recreate":
-		var anon map[string]string
+		var kept map[string]string
 		if !o.RenewAnonVolumes {
 			var err error
-			if anon, err = r.anonymousVolumes(ctx, s, cur); err != nil {
+			if kept, err = r.anonymousVolumes(ctx, s, cur); err != nil {
 				return nil, err
 			}
 		}
 		// A service that cannot be translated must fail while the old
 		// container, and its hold on its anonymous volumes, still exists.
+		anon, fresh := planAnonymousVolumes(s, kept)
 		args, err := r.containerArgs(s, number, name, hash, anon)
 		if err != nil {
 			return nil, err
 		}
+		if err := r.createAnonymousVolumes(ctx, s, fresh); err != nil {
+			return nil, err
+		}
 		if cur.Running() {
 			if err := r.stopContainers(ctx, []engine.Container{*cur}, o.Timeout); err != nil {
-				return nil, err
+				return nil, r.discardVolumes(ctx, fresh, err)
 			}
 		}
 		if err := r.Engine.Delete(ctx, []string{name}, true); err != nil {
-			return nil, err
+			return nil, r.discardVolumes(ctx, fresh, err)
 		}
-		if err := r.createContainer(ctx, name, args); err != nil {
+		if err := r.createContainer(ctx, name, args, fresh); err != nil {
 			return nil, err
 		}
 		if o.NoStart {
@@ -312,11 +316,15 @@ func (r *Runner) applyContainer(ctx, bg context.Context, s types.ServiceConfig, 
 		}
 		return r.startContainer(ctx, bg, s, name, o, logs, "Recreated")
 	default:
-		args, err := r.containerArgs(s, number, name, hash, nil)
+		anon, fresh := planAnonymousVolumes(s, nil)
+		args, err := r.containerArgs(s, number, name, hash, anon)
 		if err != nil {
 			return nil, err
 		}
-		if err := r.createContainer(ctx, name, args); err != nil {
+		if err := r.createAnonymousVolumes(ctx, s, fresh); err != nil {
+			return nil, err
+		}
+		if err := r.createContainer(ctx, name, args, fresh); err != nil {
 			return nil, err
 		}
 		if o.NoStart {
@@ -359,7 +367,7 @@ func (r *Runner) anonymousVolumes(ctx context.Context, s types.ServiceConfig, cu
 }
 
 // containerArgs translates one replica into `container create` arguments. anon
-// holds the anonymous volumes it takes over from the container it replaces.
+// holds its anonymous volumes by mount target.
 func (r *Runner) containerArgs(s types.ServiceConfig, number int, name, hash string, anon map[string]string) ([]string, error) {
 	hostsPath, err := r.hostsPathFor(name)
 	if err != nil {
@@ -368,11 +376,12 @@ func (r *Runner) containerArgs(s types.ServiceConfig, number int, name, hash str
 	return r.createArgs(createSpec{service: s, name: name, number: number, hash: hash, hostsPath: hostsPath, anonVolumes: anon})
 }
 
-// createContainer creates one replica from its translated arguments.
-func (r *Runner) createContainer(ctx context.Context, name string, args []string) error {
+// createContainer creates one replica from its translated arguments. fresh
+// are the volumes made for it, which go again when it cannot be created.
+func (r *Runner) createContainer(ctx context.Context, name string, args []string, fresh []newVolume) error {
 	if _, err := r.Engine.Create(ctx, args...); err != nil {
 		r.Console.Fail("Container", name, "Creating", err)
-		return err
+		return r.discardVolumes(ctx, fresh, err)
 	}
 	if !r.Engine.DryRun {
 		clearStopped(r.Project.Name, []string{name})

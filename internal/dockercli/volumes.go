@@ -2,8 +2,6 @@ package dockercli
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"strings"
 
@@ -116,9 +114,7 @@ func (a *App) volumeCommand() *cobra.Command {
 			}
 			cargs := []string{"volume", "create"}
 			if name == "" {
-				b := make([]byte, 32)
-				_, _ = rand.Read(b)
-				name = hex.EncodeToString(b)
+				name = engine.NewVolumeName()
 				// Docker counts an unnamed volume as anonymous, so prune must too. The
 				// label goes without "=", which runtime 1.8.0 would keep in the key.
 				cargs = append(cargs, "--label", anonymousVolumeLabel)
