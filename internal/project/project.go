@@ -44,10 +44,12 @@ type Options struct {
 	Profiles    []string
 	// AllServices includes services disabled by profiles.
 	AllServices bool
+	// NoInterpolate leaves variable references such as ${TAG} as written.
+	NoInterpolate bool
 }
 
-// Load reads the project described by o.
-func Load(ctx context.Context, o Options, version string) (*types.Project, error) {
+// projectOptions turns o into compose-go's loader options.
+func projectOptions(o Options) (*cli.ProjectOptions, error) {
 	fns := []cli.ProjectOptionsFn{
 		cli.WithOsEnv,
 		cli.WithEnvFiles(o.EnvFiles...),
@@ -55,7 +57,7 @@ func Load(ctx context.Context, o Options, version string) (*types.Project, error
 		cli.WithConfigFileEnv,
 		cli.WithDefaultConfigPath,
 		cli.WithProfiles(o.Profiles),
-		cli.WithInterpolation(true),
+		cli.WithInterpolation(!o.NoInterpolate),
 		cli.WithResolvedPaths(true),
 		cli.WithNormalization(true),
 		cli.WithConsistency(true),
@@ -66,7 +68,24 @@ func Load(ctx context.Context, o Options, version string) (*types.Project, error
 	if o.ProjectName != "" {
 		fns = append(fns, cli.WithName(o.ProjectName))
 	}
-	opts, err := cli.NewProjectOptions(o.ConfigPaths, fns...)
+	return cli.NewProjectOptions(o.ConfigPaths, fns...)
+}
+
+// LoadModel reads the merged compose files as a plain tree with variable
+// references left as written. A types.Project cannot hold those: a port of
+// "${PORT}" is not a number.
+func LoadModel(ctx context.Context, o Options) (map[string]any, error) {
+	o.NoInterpolate = true
+	opts, err := projectOptions(o)
+	if err != nil {
+		return nil, err
+	}
+	return opts.LoadModel(ctx)
+}
+
+// Load reads the project described by o.
+func Load(ctx context.Context, o Options, version string) (*types.Project, error) {
+	opts, err := projectOptions(o)
 	if err != nil {
 		return nil, err
 	}

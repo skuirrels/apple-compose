@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/spf13/cobra"
 
 	"github.com/skuirrels/apple-compose/internal/compose"
@@ -66,22 +67,19 @@ func (a *App) pushCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := a.eng.CheckRunning(cmd.Context()); err != nil {
+				return err
+			}
+			r := a.runner(p)
 			for _, name := range p.ServiceNames() {
 				s, _ := p.GetService(name)
-				if s.Image == "" {
-					continue
-				}
-				if !quiet {
-					a.console.Info(" %s Pushing %s", a.console.Paint("36", "⠿"), s.Image)
-				}
-				if _, err := a.eng.Run(cmd.Context(), nil, a.console.Err, a.console.Err, "image", "push", s.Image); err != nil {
+				if err := r.PushService(cmd.Context(), s, quiet); err != nil {
 					if ignoreFailures {
 						a.console.Warn("%v", err)
 						continue
 					}
 					return err
 				}
-				a.console.Step("Image", s.Image, "Pushed")
 			}
 			return nil
 		},
@@ -95,7 +93,7 @@ func (a *App) pushCommand() *cobra.Command {
 func (a *App) buildCommand() *cobra.Command {
 	var o compose.ImageOptions
 	var buildArgs []string
-	var withDeps bool
+	var withDeps, push bool
 	cmd := &cobra.Command{
 		Use:   "build [OPTIONS] [SERVICE...]",
 		Short: "Build or rebuild services",
@@ -108,7 +106,7 @@ func (a *App) buildCommand() *cobra.Command {
 				return err
 			}
 			r := a.runner(p)
-			built := 0
+			var built []types.ServiceConfig
 			for _, name := range p.ServicesWithBuild() {
 				s, _ := p.GetService(name)
 				if len(args) > 0 && !containsArg(args, name) && !withDeps {
@@ -125,10 +123,18 @@ func (a *App) buildCommand() *cobra.Command {
 				if err := r.BuildService(cmd.Context(), s, o); err != nil {
 					return err
 				}
-				built++
+				built = append(built, s)
 			}
-			if built == 0 && len(args) > 0 {
+			if len(built) == 0 && len(args) > 0 {
 				return fmt.Errorf("no service selected has a build section")
+			}
+			// Pushing waits for every build, so a broken one publishes nothing.
+			if push {
+				for _, s := range built {
+					if err := r.PushService(cmd.Context(), s, o.Quiet); err != nil {
+						return err
+					}
+				}
 			}
 			return nil
 		},
@@ -141,8 +147,7 @@ func (a *App) buildCommand() *cobra.Command {
 	f.BoolVar(&withDeps, "with-dependencies", false, "Also build dependencies (transitively)")
 	f.String("progress", "auto", "Accepted for compatibility")
 	_ = f.MarkHidden("progress")
-	f.Bool("push", false, "Accepted for compatibility")
-	_ = f.MarkHidden("push")
+	f.BoolVar(&push, "push", false, "Push service images")
 	return cmd
 }
 

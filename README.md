@@ -116,8 +116,8 @@ apple-compose -f compose.yaml -f compose.override.yaml -p myproject --profile de
 | `up`, `down`, `start`, `stop`, `restart`, `kill`, `rm`, `create` | Dependency ordering, `depends_on` conditions (`service_started`, `service_healthy`, `service_completed_successfully`), `--wait`, `--scale`, `--remove-orphans`, `--force-recreate`, `--exit-code-from`, `--abort-on-container-exit`, `--attach-dependencies`, `--no-deps`, `--build`, `--pull`. Services whose configuration hash or image digest changed are recreated, unchanged ones are left alone. |
 | `ps`, `ls`, `images`, `port`, `top`, `logs` | `ps --format json`, `ps --health` (probes healthchecks on demand), `logs -f --tail --since --until -t`. |
 | `exec`, `run`, `cp`, `wait` | `run --rm` one-off containers with dependencies started first. |
-| `pull`, `push`, `build` | `build` uses the runtime's BuildKit builder with `args`, `target`, `platforms`, `secrets`, `ssh`, `labels`, `no_cache`, `pull`. |
-| `config` | Renders the resolved project (`--services`, `--images`, `--hash`, `--format json`). |
+| `pull`, `push`, `build` | `build` uses the runtime's BuildKit builder with `args`, `target`, `platforms`, `secrets`, `ssh`, `labels`, `no_cache`, `pull`. `push` and `build --push` push the services that have both `build` and `image`, including `build.tags`. |
+| `config` | Renders the resolved project (`--services`, `--images`, `--hash`, `--format json`). `--no-interpolate` leaves `${VAR}` as written. |
 | `version`, `plugin` | `plugin install` registers `container compose`. |
 
 Add `--dry-run` to any command to print the `container` invocations without running them, and `--debug` to echo them as they run.
