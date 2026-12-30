@@ -264,7 +264,11 @@ func TestSupervisorRestartCountShowsInPs(t *testing.T) {
 	}
 	// Recreating the container starts the count afresh.
 	s, _ := r.Project.GetService("a")
-	if err := r.createContainer(context.Background(), s, 1, "t-a-1", "h", nil); err != nil {
+	args, err := r.containerArgs(s, 1, "t-a-1", "h", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.createContainer(context.Background(), "t-a-1", args); err != nil {
 		t.Fatal(err)
 	}
 	if n := restartCount("t", "t-a-1"); n != 0 {

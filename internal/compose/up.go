@@ -289,6 +289,12 @@ func (r *Runner) applyContainer(ctx, bg context.Context, s types.ServiceConfig, 
 				return nil, err
 			}
 		}
+		// A service that cannot be translated must fail while the old
+		// container, and its hold on its anonymous volumes, still exists.
+		args, err := r.containerArgs(s, number, name, hash, anon)
+		if err != nil {
+			return nil, err
+		}
 		if cur.Running() {
 			if err := r.stopContainers(ctx, []engine.Container{*cur}, o.Timeout); err != nil {
 				return nil, err
@@ -297,7 +303,7 @@ func (r *Runner) applyContainer(ctx, bg context.Context, s types.ServiceConfig, 
 		if err := r.Engine.Delete(ctx, []string{name}, true); err != nil {
 			return nil, err
 		}
-		if err := r.createContainer(ctx, s, number, name, hash, anon); err != nil {
+		if err := r.createContainer(ctx, name, args); err != nil {
 			return nil, err
 		}
 		if o.NoStart {
@@ -306,7 +312,11 @@ func (r *Runner) applyContainer(ctx, bg context.Context, s types.ServiceConfig, 
 		}
 		return r.startContainer(ctx, bg, s, name, o, logs, "Recreated")
 	default:
-		if err := r.createContainer(ctx, s, number, name, hash, nil); err != nil {
+		args, err := r.containerArgs(s, number, name, hash, nil)
+		if err != nil {
+			return nil, err
+		}
+		if err := r.createContainer(ctx, name, args); err != nil {
 			return nil, err
 		}
 		if o.NoStart {
@@ -348,17 +358,18 @@ func (r *Runner) anonymousVolumes(ctx context.Context, s types.ServiceConfig, cu
 	return out, nil
 }
 
-// createContainer translates and creates one replica. anon holds the
-// anonymous volumes it takes over from the container it replaces.
-func (r *Runner) createContainer(ctx context.Context, s types.ServiceConfig, number int, name, hash string, anon map[string]string) error {
+// containerArgs translates one replica into `container create` arguments. anon
+// holds the anonymous volumes it takes over from the container it replaces.
+func (r *Runner) containerArgs(s types.ServiceConfig, number int, name, hash string, anon map[string]string) ([]string, error) {
 	hostsPath, err := r.hostsPathFor(name)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	args, err := r.createArgs(createSpec{service: s, name: name, number: number, hash: hash, hostsPath: hostsPath, anonVolumes: anon})
-	if err != nil {
-		return err
-	}
+	return r.createArgs(createSpec{service: s, name: name, number: number, hash: hash, hostsPath: hostsPath, anonVolumes: anon})
+}
+
+// createContainer creates one replica from its translated arguments.
+func (r *Runner) createContainer(ctx context.Context, name string, args []string) error {
 	if _, err := r.Engine.Create(ctx, args...); err != nil {
 		r.Console.Fail("Container", name, "Creating", err)
 		return err
