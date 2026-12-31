@@ -765,8 +765,9 @@ func TestTwoStepRunKeepsTheContainersOwnArguments(t *testing.T) {
 	}
 }
 
-func TestPublishedPortIsOfferedOnBothStacks(t *testing.T) {
+func TestPublishedPortIsOfferedOnBothStacksWhenAsked(t *testing.T) {
 	h := newHarness(t)
+	t.Setenv(engine.EnvIPv6Ports, "on")
 	h.app.eng.NoHostDefaults = false
 	h.app.eng.Probe = &engine.HostProbe{
 		MemoryBytes: func() uint64 { return 8 << 30 },
@@ -782,7 +783,7 @@ func TestPublishedPortIsOfferedOnBothStacks(t *testing.T) {
 	}
 	call := h.execd()
 	if !strings.Contains(call, "--publish [::]:8080:80") {
-		t.Fatalf("a port with no address must be published on both stacks: %q", call)
+		t.Fatalf("with IPv6 publishing on, a port with no address must be published on both stacks: %q", call)
 	}
 	if !strings.Contains(call, "--publish 127.0.0.1:9000:90") {
 		t.Fatalf("a port the user pinned must be left alone: %q", call)
@@ -792,7 +793,7 @@ func TestPublishedPortIsOfferedOnBothStacks(t *testing.T) {
 	}
 }
 
-func TestIPv6PublishingCanBeTurnedOff(t *testing.T) {
+func TestPortsArePublishedOnIPv4ByDefault(t *testing.T) {
 	h := newHarness(t)
 	h.app.eng.NoHostDefaults = false
 	h.app.eng.Probe = &engine.HostProbe{
@@ -802,12 +803,12 @@ func TestIPv6PublishingCanBeTurnedOff(t *testing.T) {
 		Resolvers:   func() []string { return nil },
 		IPv6:        func() bool { return true },
 	}
-	t.Setenv(engine.EnvIPv6Ports, "off")
+	t.Setenv(engine.EnvIPv6Ports, "")
 	if code := h.run("run", "-d", "-p", "8080:80", "nginx:alpine"); code != 0 {
 		t.Fatalf("exit %d:\n%s", code, h.err)
 	}
 	if call := h.execd(); !strings.Contains(call, "--publish 8080:80") || strings.Contains(call, "[::]") {
-		t.Fatalf("with IPv6 publishing off the port stays on IPv4: %q", call)
+		t.Fatalf("an app listening on IPv4 only is unreachable through [::], so the default is IPv4: %q", call)
 	}
 }
 

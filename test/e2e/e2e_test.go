@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -213,7 +215,7 @@ volumes:
 `)
 	c := &cli{t: t, bin: bin, dir: dir}
 	out := c.must("--dry-run", "up", "-d")
-	for _, want := range []string{"network create", "volume create", "--publish '[::]:18555:80/tcp'", "type=volume,source=e2edry_data,target=/data", "container start e2edry-web-1"} {
+	for _, want := range []string{"network create", "volume create", "--publish 18555:80/tcp", "type=volume,source=e2edry_data,target=/data", "container start e2edry-web-1"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in dry-run output:\n%s", want, out)
 		}
@@ -521,6 +523,46 @@ services:
 	}
 }
 
+// An app that listens on IPv4 only, as Flask and many others do, must answer on
+// a port published without an address. nginx listens on both stacks and so
+// cannot show the difference.
+func TestPublishedPortReachesIPv4OnlyApp(t *testing.T) {
+	bin := binary(t)
+	dir := writeProject(t, `
+name: e2eipv4
+services:
+  web:
+    image: busybox:1.36
+    command: sh -c "echo hello > /tmp/index.html && exec httpd -f -p 0.0.0.0:8000 -h /tmp"
+    ports: ["47191:8000"]
+`)
+	c := &cli{t: t, bin: bin, dir: dir, env: unconfigured}
+	t.Cleanup(func() { c.run("down") })
+	c.must("up", "-d")
+	client := &http.Client{Timeout: 5 * time.Second}
+	for _, host := range []string{"127.0.0.1", "localhost"} {
+		deadline := time.Now().Add(60 * time.Second)
+		for {
+			var last string
+			resp, err := client.Get("http://" + host + ":47191/")
+			if err == nil {
+				b, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if resp.StatusCode == http.StatusOK && strings.TrimSpace(string(b)) == "hello" {
+					break
+				}
+				last = resp.Status + " " + string(b)
+			} else {
+				last = err.Error()
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("port 47191 never answered on %s, last result: %s", host, last)
+			}
+			time.Sleep(time.Second)
+		}
+	}
+}
+
 func TestPublishedPortAnswersOnIPv6(t *testing.T) {
 	bin := binary(t)
 	dir := writeProject(t, `
@@ -530,7 +572,7 @@ services:
     image: nginx:alpine
     ports: ["47190:80"]
 `)
-	c := &cli{t: t, bin: bin, dir: dir, env: unconfigured}
+	c := &cli{t: t, bin: bin, dir: dir, env: append(slices.Clone(unconfigured), "APPLE_COMPOSE_IPV6_PORTS=on")}
 	t.Cleanup(func() { c.run("down") })
 	c.must("up", "-d")
 	deadline := time.Now().Add(90 * time.Second)

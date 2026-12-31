@@ -98,7 +98,9 @@ These come from the runtime and need a change there:
 
 ## Not covered
 
-- The end-to-end suite passes on runtime 1.8.0. It covers inline Dockerfiles, image healthchecks, hooks, network replacement, `down -v`, `scale`, `cp`, `stats`, `commit` and `export`, but not filling volumes, `config --no-interpolate` or pushing. A push to a real registry is untested.
-- Providers and Git sources are tested with a stand-in provider and a local repository, not with a published one.
+- The end-to-end suite passes on runtime 1.8.0. It covers inline Dockerfiles, image healthchecks, hooks, network replacement, `down -v`, `scale`, `cp`, `stats`, `commit` and `export`, but not filling volumes, `config --no-interpolate` or pushing.
+- Git includes and build contexts were run from a public GitHub repository over HTTPS, by branch, commit and default branch, and `config` matched Docker's. SSH and private repositories are untested. Providers are tested only with a stand-in.
+- Pushing was run against `ttl.sh` and a local `registry:2`; private registries that need a login are untested. The runtime uploads each platform's manifest under the image's own tag before the index replaces it, so a registry that drops replaced manifests, as `ttl.sh` does, ends up with an image nobody can pull. `registry:2` keeps them, and a round trip works.
+- Ports published with no address are on IPv4 only, where Docker serves `::1` too. `APPLE_COMPOSE_IPV6_PORTS=on` publishes them on `[::]`, but the runtime then reaches containers over IPv6 only, so an app that listens on IPv4 alone stops answering.
 - `--abort-on-container-exit` still returns 0 when the first container to exit was already running before `up`: the runtime gives no exit code for a container it was not attached to.
 - `watch`, the `apple-docker` front end, multi-platform images and performance were not assessed.

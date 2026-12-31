@@ -33,7 +33,7 @@ func cliFixture(t *testing.T) (*enginetest.Fake, string) {
 	t.Setenv("APPLE_COMPOSE_DNS", "runtime")
 	t.Setenv("APPLE_COMPOSE_MEMORY", "runtime")
 	t.Setenv("APPLE_COMPOSE_CPUS", "runtime")
-	t.Setenv("APPLE_COMPOSE_IPV6_PORTS", "off")
+	t.Setenv("APPLE_COMPOSE_IPV6_PORTS", "")
 	running := enginetest.ContainerJSON("cliproj-web-1", "web", "cliproj", "running", "10.0.0.2", "cliproj_default", nil)
 	f.On("ls --format json", "["+running+"]", 0)
 	f.On("inspect cliproj-web-1", "["+running+"]", 0)

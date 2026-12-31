@@ -291,7 +291,8 @@ func (a *App) translateRun(cmd *cobra.Command, o runOptions, image string, comma
 
 // publishSpec validates Docker's -p forms. The runtime shares the syntax but
 // cannot allocate ephemeral host ports. A publish with no address of its own
-// is given the dual-stack one, so it answers IPv6 clients as Docker's does.
+// is given defaultHost, or left for the runtime to put on IPv4 when that is
+// empty.
 func publishSpec(p, defaultHost string) (string, error) {
 	spec, proto, _ := strings.Cut(p, "/")
 	parts := strings.Split(spec, ":")

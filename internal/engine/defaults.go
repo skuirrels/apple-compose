@@ -17,14 +17,15 @@ import (
 // apple-compose passes no flag and the runtime's own default applies.
 const RuntimeDefault = "runtime"
 
-// EnvIPv6Ports names the variable that, set to "off", publishes ports on IPv4
-// only.
+// EnvIPv6Ports names the variable that, set to "on", publishes ports that name
+// no address on IPv6 as well as IPv4.
 const EnvIPv6Ports = "APPLE_COMPOSE_IPV6_PORTS"
 
 // DualStackHost is the host address that publishes a port on both stacks. The
 // runtime binds an IPv6 socket for it, and macOS serves IPv4 clients through
-// the same socket, which is what Docker does for a port published without an
-// address.
+// the same socket. The runtime then reaches the container over IPv6 whichever
+// stack the client used, so an app listening on IPv4 only resets every
+// connection. That is why it is not the default.
 const DualStackHost = "[::]"
 
 // minDefaultMemory is the floor for the memory default. SQL Server, the most
@@ -56,16 +57,15 @@ func hostProbe() HostProbe {
 }
 
 // PublishHostAddress returns the host address to publish a port on when the
-// user named none. It is the dual-stack address wherever that works, so a
-// client resolving localhost to ::1 is served as it would be by Docker, and
-// empty on a host without IPv6 or when the variable turns it off, which
-// leaves the runtime publishing on IPv4 alone.
+// user named none. It is empty by default, which leaves the runtime publishing
+// on IPv4 alone and so reaches every app. The runtime refuses the same port on
+// both stacks separately, so serving ::1 too means the dual-stack address and
+// an app that listens on IPv6; the variable asks for that. A host without IPv6
+// stays on IPv4 regardless.
 func (e *Engine) PublishHostAddress() string {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvIPv6Ports))) {
-	case "off", "0", "false", "no":
-		return ""
-	}
-	if e.NoHostDefaults {
+	case "on", "1", "true", "yes":
+	default:
 		return ""
 	}
 	e.dnsMu.Lock()
