@@ -122,7 +122,7 @@ func (a *App) rootCommand() *cobra.Command {
 		a.unsupported("pause", "Pause all processes within one or more containers", "the container runtime cannot freeze a container's VM"),
 		a.unsupported("unpause", "Unpause all processes within one or more containers", "the container runtime cannot freeze a container's VM"),
 		a.unsupported("rename", "Rename a container", "the container runtime uses the name as the container's identifier"),
-		a.unsupported("commit", "Create a new image from a container's changes", "the container runtime has no commit; use `build`"),
+		a.commitCommand(),
 		a.unsupported("diff", "Inspect changes to files or directories on a container's filesystem", "the container runtime does not track filesystem changes"),
 		a.unsupported("events", "Get real time events from the server", "the container runtime has no event stream"),
 		a.unsupported("update", "Update configuration of one or more containers", "the container runtime cannot change a running container's resources"),

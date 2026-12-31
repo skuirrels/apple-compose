@@ -221,7 +221,7 @@ func (a *App) psCommand() *cobra.Command {
 			for _, c := range cs {
 				items = append(items, toPsRow(c, noTrunc))
 			}
-			return render(a.console.Out, format, items,
+			return ui.Render(a.console.Out, format, items,
 				[]string{"CONTAINER ID", "IMAGE", "COMMAND", "CREATED", "STATUS", "PORTS", "NAMES"},
 				func(it any) []string {
 					r := it.(psRow)
@@ -853,6 +853,34 @@ func (a *App) cpCommand() *cobra.Command {
 	cmd.Flags().BoolP("archive", "a", false, "Accepted for compatibility with Docker; ignored")
 	cmd.Flags().BoolP("follow-link", "L", false, "Accepted for compatibility with Docker; ignored")
 	cmd.Flags().BoolP("quiet", "q", false, "Accepted for compatibility with Docker; ignored")
+	return cmd
+}
+
+func (a *App) commitCommand() *cobra.Command {
+	var author, message string
+	var changes []string
+	cmd := &cobra.Command{
+		Use:   "commit [OPTIONS] CONTAINER REPOSITORY[:TAG]",
+		Short: "Create a new image from a container's changes",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			// An image without the changes asked for would look like success.
+			if len(changes) > 0 {
+				return fmt.Errorf("--change is not supported by the container runtime; use a Dockerfile with `FROM %s`", args[1])
+			}
+			if author != "" || message != "" {
+				a.console.Warn("--author and --message are ignored: the container runtime does not record them")
+			}
+			return a.exec("commit", args[0], args[1])
+		},
+	}
+	f := cmd.Flags()
+	f.StringVarP(&author, "author", "a", "", "Accepted for compatibility; ignored")
+	f.StringVarP(&message, "message", "m", "", "Accepted for compatibility; ignored")
+	f.StringArrayVarP(&changes, "change", "c", nil, "Not supported by the container runtime")
+	f.BoolP("pause", "p", true, "Accepted for compatibility; ignored")
+	_ = f.MarkHidden("change")
+	_ = f.MarkHidden("pause")
 	return cmd
 }
 

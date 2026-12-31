@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/skuirrels/apple-compose/internal/enginetest"
+	"github.com/skuirrels/apple-compose/internal/project"
 )
 
 const cliProject = `
@@ -103,5 +104,79 @@ func TestPsQuietListsContainerIDs(t *testing.T) {
 	}
 	if code != 0 || strings.TrimSpace(out.String()) != "cliproj-web-1" {
 		t.Fatalf("exit %d, output %q", code, out.String())
+	}
+}
+
+func TestNewFlagsAndCommandsReachTheRuntime(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"stop", "-t", "0"}, "stop --time 0 cliproj-web-1"},
+		{[]string{"exec", "--no-tty", "web", "true"}, "exec --interactive cliproj-web-1 true"},
+		{[]string{"commit", "web", "img:1"}, "commit cliproj-web-1 img:1"},
+		{[]string{"export", "-o", "/tmp/x.tar", "web"}, "export --output /tmp/x.tar cliproj-web-1"},
+		{[]string{"stats", "--no-stream"}, "stats cliproj-web-1 --no-stream"},
+		{[]string{"run", "--rm", "-T", "--cap-add", "NET_ADMIN", "--env-from-file", "f.env", "web", "true"}, "create"},
+	} {
+		t.Run(c.args[0], func(t *testing.T) {
+			f, dir := cliFixture(t)
+			code := Execute("test", append([]string{"--project-directory", dir}, c.args...))
+			got := f.Call(c.want)
+			if c.args[0] == "run" {
+				if !strings.Contains(got, "--cap-add NET_ADMIN") || !strings.Contains(got, "--env-file") {
+					t.Fatalf("create = %q", got)
+				}
+				return
+			}
+			if code != 0 || got == "" {
+				t.Fatalf("exit %d, calls %v", code, f.Calls())
+			}
+		})
+	}
+}
+
+func TestSettingsComeFromTheEnvironmentAndDotEnv(t *testing.T) {
+	f, dir := cliFixture(t)
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("COMPOSE_REMOVE_ORPHANS=true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	orphan := enginetest.ContainerJSON("cliproj-old-1", "old", "cliproj", "running", "10.0.0.3", "cliproj_default", nil)
+	f.On("ls --format json --all", "["+orphan+"]", 0)
+	if code := Execute("test", []string{"--project-directory", dir, "up", "--no-start"}); code != 0 || !f.Called("delete --force cliproj-old-1") {
+		t.Fatalf("exit %d, calls %v", code, f.Calls())
+	}
+	t.Setenv("COMPOSE_IGNORE_ORPHANS", "1")
+	if code := Execute("test", []string{"--project-directory", dir, "up", "--no-start"}); code == 0 {
+		t.Fatal("ignoring and removing orphans must be refused")
+	}
+}
+
+func TestCompatibilityUsesUnderscores(t *testing.T) {
+	f, dir := cliFixture(t)
+	f.On("ls --format json", "[]", 0)
+	f.On("inspect cliproj_web_1", "["+enginetest.ContainerJSON("cliproj_web_1", "web", "cliproj", "stopped", "", "cliproj_default", nil)+"]", 0)
+	t.Cleanup(func() { project.Separator = "-" })
+	if code := Execute("test", []string{"--project-directory", dir, "--compatibility", "up", "--no-start"}); code != 0 || !f.Called("create --name cliproj_web_1") {
+		t.Fatalf("exit %d, calls %v", code, f.Calls())
+	}
+}
+
+func TestConfigPrunesAndLocks(t *testing.T) {
+	f, dir := cliFixture(t)
+	writeProject(t, dir, "name: t\nservices:\n  web: {image: alpine, volumes: ['data:/a']}\nvolumes: {data: {}, more: {}}\n")
+	digest := "sha256:" + strings.Repeat("a", 64)
+	f.On("image inspect", `[{"id":"x","configuration":{"name":"x","descriptor":{"digest":"`+digest+`"}}}]`, 0)
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"config", "--volumes"}, "data\n"},
+		{[]string{"--all-resources", "config", "--volumes"}, "data\nmore\n"},
+		{[]string{"config", "--lock-image-digests"}, "services:\n  web:\n    image: docker.io/library/alpine:latest@" + digest + "\n"},
+	} {
+		if out, code := executeOutput(t, append([]string{"--project-directory", dir}, c.args...)...); code != 0 || out != c.want {
+			t.Errorf("%v: exit %d\n%s", c.args, code, out)
+		}
 	}
 }

@@ -58,7 +58,8 @@ volumes:
 	if err := r.EnsureNetworks(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.Call("network create"); got != "network create --subnet 10.50.0.0/24 --internal --label com.docker.compose.network=front --label com.docker.compose.project=t --label com.docker.compose.version=test --label tier=web t_front" {
+	front, _ := networkHash(r.Project.Networks["front"])
+	if got := strings.Replace(f.Call("network create"), "--label com.docker.compose.config-hash="+front+" ", "", 1); got != "network create --subnet 10.50.0.0/24 --internal --label com.docker.compose.network=front --label com.docker.compose.project=t --label com.docker.compose.version=test --label tier=web t_front" {
 		t.Fatalf("network create = %q", got)
 	}
 	if strings.Contains(strings.Join(f.Calls(), "|"), "network create --subnet 10.50.0.0/24 --internal --label com.docker.compose.network=ext") {

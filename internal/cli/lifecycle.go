@@ -2,15 +2,19 @@ package cli
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/skuirrels/apple-compose/internal/compose"
 	"github.com/skuirrels/apple-compose/internal/ui"
 )
 
 func (a *App) startCommand() *cobra.Command {
-	return &cobra.Command{
+	var wait bool
+	var waitTimeout int
+	cmd := &cobra.Command{
 		Use:   "start [SERVICE...]",
 		Short: "Start services",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -18,13 +22,19 @@ func (a *App) startCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return a.runner(p).Start(cmd.Context(), args)
+			r := a.runner(p)
+			if err := r.Start(cmd.Context(), args); err != nil || !wait {
+				return err
+			}
+			return r.WaitHealthy(cmd.Context(), args, time.Duration(waitTimeout)*time.Second)
 		},
 	}
+	cmd.Flags().BoolVar(&wait, "wait", false, "Wait for services to be running|healthy")
+	cmd.Flags().IntVar(&waitTimeout, "wait-timeout", 0, "Maximum duration in seconds to wait for the services to be running|healthy")
+	return cmd
 }
 
 func (a *App) stopCommand() *cobra.Command {
-	var timeout int
 	cmd := &cobra.Command{
 		Use:   "stop [OPTIONS] [SERVICE...]",
 		Short: "Stop services",
@@ -33,15 +43,14 @@ func (a *App) stopCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return a.runner(p).Stop(cmd.Context(), args, time.Duration(timeout)*time.Second)
+			return a.runner(p).Stop(cmd.Context(), args, seconds(cmd, "timeout"))
 		},
 	}
-	cmd.Flags().IntVarP(&timeout, "timeout", "t", 0, "Specify a shutdown timeout in seconds")
+	cmd.Flags().IntP("timeout", "t", 0, "Specify a shutdown timeout in seconds")
 	return cmd
 }
 
 func (a *App) restartCommand() *cobra.Command {
-	var timeout int
 	var noDeps bool
 	cmd := &cobra.Command{
 		Use:   "restart [OPTIONS] [SERVICE...]",
@@ -51,16 +60,16 @@ func (a *App) restartCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return a.runner(p).Restart(cmd.Context(), args, time.Duration(timeout)*time.Second, noDeps)
+			return a.runner(p).Restart(cmd.Context(), args, seconds(cmd, "timeout"), noDeps)
 		},
 	}
-	cmd.Flags().IntVarP(&timeout, "timeout", "t", 0, "Specify a shutdown timeout in seconds")
+	cmd.Flags().IntP("timeout", "t", 0, "Specify a shutdown timeout in seconds")
 	cmd.Flags().BoolVar(&noDeps, "no-deps", false, "Don't restart dependent services")
 	return cmd
 }
 
 func (a *App) rmCommand() *cobra.Command {
-	var stop, volumes bool
+	var stop, volumes, force bool
 	cmd := &cobra.Command{
 		Use:   "rm [OPTIONS] [SERVICE...]",
 		Short: "Removes stopped service containers",
@@ -69,11 +78,16 @@ func (a *App) rmCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return a.runner(p).Rm(cmd.Context(), args, stop, volumes)
+			o := compose.RmOptions{Stop: stop, Volumes: volumes}
+			if !force && !a.g.dryRun {
+				o.Confirm = func(names []string) (bool, error) {
+					return a.confirm(fmt.Sprintf("Going to remove %s\nAre you sure?", strings.Join(names, ", ")))
+				}
+			}
+			return a.runner(p).Rm(cmd.Context(), args, o)
 		},
 	}
-	// Removal is never confirmed, so there is nothing for --force to skip.
-	cmd.Flags().BoolP("force", "f", false, "Don't ask to confirm removal")
+	cmd.Flags().BoolVarP(&force, "force", "f", false, "Don't ask to confirm removal")
 	cmd.Flags().BoolVarP(&stop, "stop", "s", false, "Stop the containers, if required, before removing")
 	cmd.Flags().BoolVarP(&volumes, "volumes", "v", false, "Remove any anonymous volumes attached to containers")
 	return cmd
@@ -90,12 +104,14 @@ func (a *App) killCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return a.runner(p).Kill(cmd.Context(), args, signal)
+			if !cmd.Flags().Changed("remove-orphans") {
+				removeOrphans = truthy(a.env["COMPOSE_REMOVE_ORPHANS"])
+			}
+			return a.runner(p).Kill(cmd.Context(), args, signal, removeOrphans)
 		},
 	}
 	cmd.Flags().StringVarP(&signal, "signal", "s", "SIGKILL", "SIGNAL to send to the container")
-	cmd.Flags().BoolVar(&removeOrphans, "remove-orphans", false, "Accepted for compatibility")
-	_ = cmd.Flags().MarkHidden("remove-orphans")
+	cmd.Flags().BoolVar(&removeOrphans, "remove-orphans", false, "Also kill containers for services not defined in the Compose file")
 	return cmd
 }
 

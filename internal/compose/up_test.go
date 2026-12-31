@@ -617,16 +617,16 @@ func TestAttachPhaseReturnsEarliestExit(t *testing.T) {
 		return rec
 	}
 	records := []*startRecord{record("web", 137, time.Second), record("db", 3, 0)}
-	code, err := r.attachPhase(context.Background(), UpOptions{AbortOnExit: true}, records, nil)
+	code, err := r.attachPhase(context.Background(), UpOptions{AbortOnExit: true}, records)
 	if err != nil || code != 3 {
 		t.Fatalf("code=%d err=%v, want the earliest exit's 3", code, err)
 	}
 	records = []*startRecord{record("web", 137, time.Second), record("db", 3, 0)}
-	if code, _ := r.attachPhase(context.Background(), UpOptions{AbortOnExit: true, ExitCodeFrom: "web"}, records, nil); code != 137 {
+	if code, _ := r.attachPhase(context.Background(), UpOptions{AbortOnExit: true, ExitCodeFrom: "web"}, records); code != 137 {
 		t.Fatalf("--exit-code-from web = %d, want 137", code)
 	}
 	records = []*startRecord{record("web", 1, 0)}
-	if code, _ := r.attachPhase(context.Background(), UpOptions{}, records, nil); code != 0 {
+	if code, _ := r.attachPhase(context.Background(), UpOptions{}, records); code != 0 {
 		t.Fatalf("without an abort flag up must return 0, got %d", code)
 	}
 }

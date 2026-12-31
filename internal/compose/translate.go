@@ -89,18 +89,19 @@ type createSpec struct {
 	// anonVolumes are the volumes to mount for unnamed ones, by target.
 	anonVolumes map[string]string
 	// overrides from `run`
-	entrypoint *[]string
-	command    []string
-	env        []string
-	user       string
-	workdir    string
-	volumes    []string
-	ports      []string
-	labels     map[string]string
-	noPorts    bool
-	tty        bool
-	stdin      bool
-	autoRemove bool
+	capAdd, capDrop, envFiles []string
+	entrypoint                *[]string
+	command                   []string
+	env                       []string
+	user                      string
+	workdir                   string
+	volumes                   []string
+	ports                     []string
+	labels                    map[string]string
+	noPorts                   bool
+	tty                       bool
+	stdin                     bool
+	autoRemove                bool
 }
 
 // createArgs translates a service into `container create` arguments.
@@ -139,7 +140,7 @@ func (r *Runner) createArgs(spec createSpec) ([]string, error) {
 	if s.StopGracePeriod != nil {
 		labels[LabelStopGrace] = time.Duration(*s.StopGracePeriod).String()
 	}
-	if v := restartLabel(s.Restart); v != "" && !spec.oneOff {
+	if v := restartLabel(restartPolicy(s)); v != "" && !spec.oneOff {
 		labels[LabelRestart] = v
 	}
 	if spec.hostsPath != "" && ext.HostsFile {
@@ -175,6 +176,9 @@ func (r *Runner) createArgs(spec createSpec) ([]string, error) {
 		if v := s.Environment[k]; v != nil {
 			add("--env", k+"="+*v)
 		}
+	}
+	for _, f := range spec.envFiles {
+		add("--env-file", f)
 	}
 	for _, kv := range spec.env {
 		add("--env", kv)
@@ -278,10 +282,10 @@ func (r *Runner) createArgs(spec createSpec) ([]string, error) {
 	}
 
 	// Security and process settings.
-	for _, c := range s.CapAdd {
+	for _, c := range slices.Concat(s.CapAdd, spec.capAdd) {
 		add("--cap-add", c)
 	}
-	for _, c := range s.CapDrop {
+	for _, c := range slices.Concat(s.CapDrop, spec.capDrop) {
 		add("--cap-drop", c)
 	}
 	if s.Privileged {
@@ -312,7 +316,7 @@ func (r *Runner) createArgs(spec createSpec) ([]string, error) {
 	if tty {
 		add("--tty")
 	}
-	if spec.stdin {
+	if spec.stdin || (s.StdinOpen && !spec.oneOff) {
 		add("--interactive")
 	}
 	if spec.autoRemove {
@@ -675,6 +679,9 @@ func (r *Runner) networkArgs(s types.ServiceConfig) ([]string, error) {
 		if mac != "" {
 			spec += ",mac=" + mac
 		}
+		if mtu := r.Project.Networks[key].DriverOpts[optMTU]; mtu != "" {
+			spec += ",mtu=" + mtu
+		}
 		args = append(args, "--network", spec)
 	}
 	if len(args) == 0 {
@@ -691,6 +698,9 @@ func (r *Runner) networkArgs(s types.ServiceConfig) ([]string, error) {
 func (r *Runner) warnUnsupported(s types.ServiceConfig) {
 	note := func(attr string) {
 		r.warnOnce(attr+":"+s.Name, "service %s: `%s` is not supported by the container runtime and is ignored", s.Name, attr)
+	}
+	for _, attr := range droppedAttributes(s) {
+		note(attr)
 	}
 	if len(s.Devices) > 0 {
 		note("devices")
@@ -739,9 +749,6 @@ func (r *Runner) warnUnsupported(s types.ServiceConfig) {
 	}
 	if s.Runtime != "" {
 		note("runtime")
-	}
-	if len(s.PreStart)+len(s.PostStart)+len(s.PreStop) > 0 {
-		note("lifecycle hooks")
 	}
 }
 

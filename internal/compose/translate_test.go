@@ -3,6 +3,7 @@ package compose
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/compose-spec/compose-go/v2/types"
 )
@@ -165,11 +166,11 @@ func TestStopGroups(t *testing.T) {
 		{"b", map[string]string{LabelStopSignal: "SIGINT", LabelStopGrace: "3s"}},
 		{"c", nil},
 	}
-	groups := stopGroups(toContainers(cs), 0)
+	groups := stopGroups(toContainers(cs), nil)
 	if len(groups) != 2 || len(groups[0].ids) != 2 || groups[0].signal != "SIGINT" || groups[1].timeout != DefaultStopTimeout {
 		t.Fatalf("unexpected groups %+v", groups)
 	}
-	groups = stopGroups(toContainers(cs), 7e9)
+	groups = stopGroups(toContainers(cs), ptr(7*time.Second))
 	if len(groups) != 2 || groups[0].timeout != 7e9 {
 		t.Fatalf("override not applied: %+v", groups)
 	}

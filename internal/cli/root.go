@@ -3,19 +3,25 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/skuirrels/apple-compose/internal/compose"
 	"github.com/skuirrels/apple-compose/internal/engine"
 	"github.com/skuirrels/apple-compose/internal/project"
+	"github.com/skuirrels/apple-compose/internal/state"
 	"github.com/skuirrels/apple-compose/internal/ui"
 )
 
@@ -31,7 +37,9 @@ type globals struct {
 	dryRun      bool
 	debug       bool
 	parallel    int
-	allServices bool
+	// allResources keeps networks and volumes no service uses.
+	allResources  bool
+	compatibility bool
 }
 
 // CommandPrefix holds the arguments a host binary needs before apple-compose's
@@ -45,7 +53,11 @@ type App struct {
 	g       globals
 	console *ui.Console
 	eng     *engine.Engine
-	root    *cobra.Command
+	// env is what the COMPOSE_ settings are read from: the process
+	// environment, then the env files.
+	env    map[string]string
+	remote *project.GitLoader
+	root   *cobra.Command
 }
 
 // ExitCodeError carries a process exit code out of a command.
@@ -96,7 +108,14 @@ func (a *App) rootCommand() *cobra.Command {
 		TraverseChildren: true,
 		Version:          a.version,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			if err := a.applyEnvironment(cmd.Root().Flags()); err != nil {
+				return err
+			}
 			a.console = ui.NewConsole(a.g.ansi)
+			a.console.Quiet = a.g.progress == "quiet"
+			if truthy(a.env["COMPOSE_STATUS_STDOUT"]) {
+				a.console.Err = os.Stdout
+			}
 			eng, err := engine.New()
 			if err != nil {
 				// Commands that never touch the runtime must keep working
@@ -123,13 +142,12 @@ func (a *App) rootCommand() *cobra.Command {
 	pf.StringArrayVar(&a.g.envFiles, "env-file", nil, "Specify an alternate environment file")
 	pf.StringArrayVar(&a.g.profiles, "profile", nil, "Specify a profile to enable")
 	pf.StringVar(&a.g.ansi, "ansi", "auto", `Control when to print ANSI control characters ("never"|"always"|"auto")`)
-	pf.StringVar(&a.g.progress, "progress", "auto", "Set type of progress output (accepted for compatibility)")
+	pf.StringVar(&a.g.progress, "progress", "auto", `Set type of progress output ("quiet" hides it; other values are accepted for compatibility)`)
 	pf.BoolVar(&a.g.dryRun, "dry-run", false, "Print the container commands that would run without executing them")
 	pf.BoolVar(&a.g.debug, "debug", false, "Print every container command as it runs")
 	pf.IntVar(&a.g.parallel, "parallel", 4, "Maximum number of services started concurrently")
-	pf.BoolVar(&a.g.allServices, "all-resources", false, "Include services disabled by profiles")
-	pf.Bool("compatibility", false, "Accepted for compatibility with Docker Compose")
-	_ = pf.MarkHidden("compatibility")
+	pf.BoolVar(&a.g.allResources, "all-resources", false, "Include all resources, even those not used by services")
+	pf.BoolVar(&a.g.compatibility, "compatibility", false, "Name containers and images as Compose v1 did, with underscores")
 
 	root.AddCommand(
 		a.upCommand(), a.downCommand(), a.psCommand(), a.logsCommand(),
@@ -140,6 +158,8 @@ func (a *App) rootCommand() *cobra.Command {
 		a.configCommand(), a.lsCommand(), a.portCommand(), a.cpCommand(), a.waitCommand(),
 		a.topCommand(), a.eventsCommand(), a.versionCommand(), a.pluginCommand(),
 		a.watchCommand(), a.superviseCommand(),
+		a.attachCommand(), a.commitCommand(), a.exportCommand(), a.scaleCommand(),
+		a.statsCommand(), a.volumesCommand(),
 	)
 	return root
 }
@@ -155,21 +175,122 @@ func needsRuntime(cmd *cobra.Command) bool {
 	return true
 }
 
-// projectOptions describes the project the global flags select.
-func (a *App) projectOptions() project.Options {
-	profiles := a.g.profiles
-	if len(profiles) == 0 {
-		if env := os.Getenv("COMPOSE_PROFILES"); env != "" {
-			profiles = strings.Split(env, ",")
+// truthy reads a boolean setting as Docker Compose does.
+func truthy(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "1", "t", "true", "y", "yes", "on":
+		return true
+	}
+	return false
+}
+
+// applyEnvironment fills global options that were not given as flags from
+// their COMPOSE_ variables, which may also come from the project's .env.
+func (a *App) applyEnvironment(flags *pflag.FlagSet) error {
+	if len(a.g.envFiles) == 0 {
+		for _, f := range strings.Split(os.Getenv("COMPOSE_ENV_FILES"), ",") {
+			if f = strings.TrimSpace(f); f != "" {
+				a.g.envFiles = append(a.g.envFiles, f)
+			}
 		}
 	}
+	env, err := project.DotEnv(a.g.envFiles, a.g.projectDir)
+	if err != nil {
+		// Commands that need no project must not fail over its env file;
+		// those that load it report the problem themselves.
+		env = types.NewMapping(os.Environ())
+	}
+	a.env = env
+	set := func(flag, key string, apply func(string) error) error {
+		if v := env[key]; v != "" && !flags.Changed(flag) {
+			if err := apply(v); err != nil {
+				return fmt.Errorf("%s: %w", key, err)
+			}
+		}
+		return nil
+	}
+	if err := errors.Join(
+		set("ansi", "COMPOSE_ANSI", func(v string) error { a.g.ansi = v; return nil }),
+		set("progress", "COMPOSE_PROGRESS", func(v string) error { a.g.progress = v; return nil }),
+		set("parallel", "COMPOSE_PARALLEL_LIMIT", func(v string) (err error) { a.g.parallel, err = strconv.Atoi(v); return err }),
+		set("compatibility", "COMPOSE_COMPATIBILITY", func(v string) error { a.g.compatibility = truthy(v); return nil }),
+	); err != nil {
+		return err
+	}
+	project.Separator = "-"
+	if a.g.compatibility {
+		project.Separator = "_"
+	}
+	cache, err := state.GitCacheDir()
+	if err != nil {
+		return err
+	}
+	a.remote = &project.GitLoader{Cache: cache}
+	return nil
+}
+
+// orphanOptions settles what happens to orphan containers from the flag and
+// the environment.
+func (a *App) orphanOptions(cmd *cobra.Command, remove *bool) (ignore bool, err error) {
+	if !cmd.Flags().Changed("remove-orphans") {
+		*remove = truthy(a.env["COMPOSE_REMOVE_ORPHANS"])
+	}
+	ignore = truthy(a.env["COMPOSE_IGNORE_ORPHANS"])
+	if ignore && *remove {
+		return false, errors.New("COMPOSE_IGNORE_ORPHANS and --remove-orphans cannot be combined")
+	}
+	return ignore, nil
+}
+
+// seconds turns a timeout flag into an option that is nil when not given, so
+// that zero can mean zero.
+func seconds(cmd *cobra.Command, flag string) *time.Duration {
+	if !cmd.Flags().Changed(flag) {
+		return nil
+	}
+	n, _ := cmd.Flags().GetInt(flag)
+	d := time.Duration(n) * time.Second
+	return &d
+}
+
+// confirm asks a yes or no question; no answer is a no.
+func (a *App) confirm(question string) (bool, error) {
+	fmt.Fprintf(a.console.Err, "%s [y/N] ", question)
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, err
+	}
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "y", "yes":
+		return true, nil
+	}
+	return false, nil
+}
+
+// confirmRemote asks before containers are created from compose files that
+// came from somewhere else.
+func (a *App) confirmRemote(yes bool) error {
+	used := a.remote.Used()
+	if yes || a.g.dryRun || len(used) == 0 {
+		return nil
+	}
+	a.console.Warn("this project uses remote sources:\n  %s", strings.Join(used, "\n  "))
+	ok, err := a.confirm("Do you trust them and want to continue?")
+	if err == nil && !ok {
+		err = errors.New("cancelled; use --yes to accept remote sources")
+	}
+	return err
+}
+
+// projectOptions describes the project the global flags select.
+func (a *App) projectOptions() project.Options {
 	return project.Options{
 		ConfigPaths: a.g.files,
 		ProjectName: a.g.projectName,
 		WorkingDir:  a.g.projectDir,
 		EnvFiles:    a.g.envFiles,
-		Profiles:    profiles,
-		AllServices: a.g.allServices,
+		Profiles:    a.g.profiles,
+		Remote:      a.remote,
 	}
 }
 
@@ -180,16 +301,29 @@ func (a *App) loadProject(ctx context.Context, services []string, withDeps bool)
 	if err != nil {
 		return nil, err
 	}
-	return project.Select(p, services, withDeps)
+	if p, err = project.Select(p, services, withDeps); err != nil {
+		return nil, err
+	}
+	return a.pruneResources(p), nil
+}
+
+// pruneResources leaves out networks and volumes that no service uses, unless
+// --all-resources keeps them.
+func (a *App) pruneResources(p *types.Project) *types.Project {
+	if a.g.allResources {
+		return p
+	}
+	return p.WithoutUnnecessaryResources()
 }
 
 // loadProjectOrName loads the project, but when no compose file is found and
 // a project name was given, returns a bare project so file-less commands such
-// as `down -p name` still work.
+// as `down -p name` still work. It serves commands that act on what exists, so
+// resources no service uses any more are kept.
 func (a *App) loadProjectOrName(ctx context.Context, services []string, withDeps bool) (*types.Project, error) {
-	p, err := a.loadProject(ctx, services, withDeps)
+	p, err := project.Load(ctx, a.projectOptions(), a.version)
 	if err == nil {
-		return p, nil
+		return project.Select(p, services, withDeps)
 	}
 	if a.g.projectName != "" && len(a.g.files) == 0 && isNoComposeFile(err) {
 		return &types.Project{Name: a.g.projectName, Services: types.Services{}}, nil
@@ -206,6 +340,7 @@ func isNoComposeFile(err error) bool {
 func (a *App) runner(p *types.Project) *compose.Runner {
 	r := compose.New(a.eng, p, a.console, a.version)
 	r.SupervisorPrefix = CommandPrefix
+	r.Remote = a.remote
 	for _, f := range a.g.envFiles {
 		// The supervisor runs from the state directory, so relative env
 		// file paths must be anchored to this invocation's directory.
@@ -217,8 +352,8 @@ func (a *App) runner(p *types.Project) *compose.Runner {
 	for _, pr := range a.g.profiles {
 		r.SupervisorFlags = append(r.SupervisorFlags, "--profile", pr)
 	}
-	if a.g.allServices {
-		r.SupervisorFlags = append(r.SupervisorFlags, "--all-resources")
+	if a.g.compatibility {
+		r.SupervisorFlags = append(r.SupervisorFlags, "--compatibility")
 	}
 	return r
 }

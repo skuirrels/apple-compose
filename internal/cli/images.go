@@ -58,7 +58,7 @@ func (a *App) pullCommand() *cobra.Command {
 }
 
 func (a *App) pushCommand() *cobra.Command {
-	var ignoreFailures, includeDeps, quiet bool
+	var ignoreFailures, ignoreMissing, includeDeps, quiet bool
 	cmd := &cobra.Command{
 		Use:   "push [OPTIONS] [SERVICE...]",
 		Short: "Push service images",
@@ -73,7 +73,7 @@ func (a *App) pushCommand() *cobra.Command {
 			r := a.runner(p)
 			for _, name := range p.ServiceNames() {
 				s, _ := p.GetService(name)
-				if err := r.PushService(cmd.Context(), s, quiet); err != nil {
+				if err := r.PushService(cmd.Context(), s, quiet, ignoreMissing); err != nil {
 					if ignoreFailures {
 						a.console.Warn("%v", err)
 						continue
@@ -85,6 +85,7 @@ func (a *App) pushCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&ignoreFailures, "ignore-push-failures", false, "Push what it can and ignores images with push failures")
+	cmd.Flags().BoolVar(&ignoreMissing, "ignore-missing", false, "Skip images that are not available locally")
 	cmd.Flags().BoolVar(&includeDeps, "include-deps", false, "Also push images of services declared as dependencies")
 	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "Push without printing progress information")
 	return cmd
@@ -93,11 +94,35 @@ func (a *App) pushCommand() *cobra.Command {
 func (a *App) buildCommand() *cobra.Command {
 	var o compose.ImageOptions
 	var buildArgs []string
-	var withDeps, push bool
+	var withDeps, push, check, print bool
+	var memory, ssh, builder, provenance, sbom string
 	cmd := &cobra.Command{
 		Use:   "build [OPTIONS] [SERVICE...]",
 		Short: "Build or rebuild services",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// Building anyway would do the opposite of what was asked.
+			if check {
+				return fmt.Errorf("--check is not supported: the container runtime cannot check a build without running it")
+			}
+			if print {
+				return fmt.Errorf("--print is not supported: builds do not go through bake")
+			}
+			if ssh != "" && ssh != "default" {
+				return fmt.Errorf("--ssh %s is not supported: the container runtime only forwards the default agent", ssh)
+			}
+			o.SSH = ssh != ""
+			if memory != "" {
+				m, err := compose.BuildMemory(memory)
+				if err != nil {
+					return fmt.Errorf("--memory: %w", err)
+				}
+				o.Memory = m
+			}
+			for _, f := range []struct{ name, value string }{{"builder", builder}, {"provenance", provenance}, {"sbom", sbom}} {
+				if f.value != "" && f.value != "false" {
+					a.console.Warn("--%s is ignored: the container runtime has no such option", f.name)
+				}
+			}
 			p, err := a.loadProject(cmd.Context(), args, withDeps)
 			if err != nil {
 				return err
@@ -131,7 +156,7 @@ func (a *App) buildCommand() *cobra.Command {
 			// Pushing waits for every build, so a broken one publishes nothing.
 			if push {
 				for _, s := range built {
-					if err := r.PushService(cmd.Context(), s, o.Quiet); err != nil {
+					if err := r.PushService(cmd.Context(), s, o.Quiet, false); err != nil {
 						return err
 					}
 				}
@@ -148,6 +173,15 @@ func (a *App) buildCommand() *cobra.Command {
 	f.String("progress", "auto", "Accepted for compatibility")
 	_ = f.MarkHidden("progress")
 	f.BoolVar(&push, "push", false, "Push service images")
+	f.StringVarP(&memory, "memory", "m", "", "Set memory limit for the build container")
+	f.StringVar(&ssh, "ssh", "", `Forward the SSH agent to the build (only "default")`)
+	f.StringVar(&builder, "builder", "", "Accepted for compatibility: there is one builder")
+	f.StringVar(&provenance, "provenance", "", "Accepted for compatibility: attestations are not supported")
+	f.StringVar(&sbom, "sbom", "", "Accepted for compatibility: attestations are not supported")
+	f.BoolVar(&check, "check", false, "Not supported by the container runtime")
+	_ = f.MarkHidden("check")
+	f.BoolVar(&print, "print", false, "Not supported")
+	_ = f.MarkHidden("print")
 	return cmd
 }
 

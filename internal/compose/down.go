@@ -17,7 +17,8 @@ type DownOptions struct {
 	RemoveOrphans bool
 	Volumes       bool
 	RemoveImages  string // "all" or "local"
-	Timeout       time.Duration
+	// Timeout replaces the services' grace periods when set; zero kills.
+	Timeout *time.Duration
 }
 
 // Down stops and removes the project's containers, networks, and optionally
@@ -59,6 +60,20 @@ func (r *Runner) Down(ctx context.Context, o DownOptions) error {
 	if err := r.removeContainers(ctx, targets, true); err != nil {
 		return err
 	}
+	if o.Volumes {
+		if err := r.removeAnonymousVolumes(ctx, targets); err != nil {
+			return err
+		}
+	}
+	for _, name := range reverse(serviceOrder(r.Project, r.Project.ServiceNames())) {
+		s, _ := r.Project.GetService(name)
+		if s.Provider == nil || len(o.Services) > 0 && !containsString(o.Services, name) {
+			continue
+		}
+		if err := r.runProvider(ctx, s, "down"); err != nil {
+			return err
+		}
+	}
 	if len(o.Services) > 0 {
 		return nil
 	}
@@ -84,6 +99,39 @@ func (r *Runner) Down(ctx context.Context, o DownOptions) error {
 	}
 	if len(remaining) == 0 {
 		_ = state.RemoveProject(r.Project.Name)
+	}
+	return nil
+}
+
+// removeAnonymousVolumes deletes the anonymous volumes of containers that have
+// just been removed. The runtime records them on the container, not on the
+// volume, so they must be read from the records taken before the removal.
+func (r *Runner) removeAnonymousVolumes(ctx context.Context, removed []engine.Container) error {
+	seen := map[string]bool{}
+	for i := range removed {
+		mounts := removed[i].VolumeMounts()
+		for _, target := range slices.Sorted(maps.Keys(mounts)) {
+			name := mounts[target]
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			v, err := r.Engine.InspectVolume(ctx, name)
+			if engine.IsNotFound(err) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if !v.Anonymous() {
+				continue
+			}
+			if err := r.Engine.DeleteVolume(ctx, name); err != nil {
+				r.Console.Fail("Volume", name, "Removing", err)
+				return err
+			}
+			r.Console.Step("Volume", name, "Removed")
+		}
 	}
 	return nil
 }

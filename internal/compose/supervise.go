@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/compose-spec/compose-go/v2/types"
+
 	"github.com/skuirrels/apple-compose/internal/project"
 	"github.com/skuirrels/apple-compose/internal/state"
 )
@@ -127,9 +129,11 @@ func (r *Runner) Supervise(ctx context.Context, o SuperviseOptions) error {
 			attached[c.ID] = true
 			mu.Unlock()
 			id := c.ID
+			svc, svcErr := r.Project.GetService(c.Label(project.LabelService))
+			hold := svcErr == nil && holdsStdin(svc)
 			go func() {
 				// Attaching is the only way to learn the exit code.
-				exit, err := r.Engine.AttachBackground(ctx, id, discard, discard)
+				exit, err := r.Engine.AttachBackground(ctx, id, hold, discard, discard)
 				if err != nil {
 					exit = 1
 				}
@@ -518,6 +522,28 @@ func (r *Runner) StopSupervisor() {
 		time.Sleep(100 * time.Millisecond)
 	}
 	r.Console.Step("Supervisor", r.Project.Name, "Stopped")
+}
+
+// restartPolicy returns the effective restart policy of a service, in the
+// form of `restart`. As in Docker, deploy.restart_policy wins when both are
+// given, and one without a condition does not restart.
+func restartPolicy(s types.ServiceConfig) string {
+	if s.Deploy == nil || s.Deploy.RestartPolicy == nil {
+		return s.Restart
+	}
+	p := s.Deploy.RestartPolicy
+	switch p.Condition {
+	case "any", "always":
+		return "always"
+	case "unless-stopped":
+		return p.Condition
+	case "on-failure":
+		if p.MaxAttempts != nil && *p.MaxAttempts > 0 {
+			return fmt.Sprintf("on-failure:%d", *p.MaxAttempts)
+		}
+		return p.Condition
+	}
+	return "no"
 }
 
 // restartLabel returns the value stored in LabelRestart for a service.
