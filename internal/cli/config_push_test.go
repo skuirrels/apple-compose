@@ -169,3 +169,21 @@ func TestFailedBuildPushesNothing(t *testing.T) {
 		t.Errorf("pushed %v after a failed build", got)
 	}
 }
+
+func TestPullFetchesImagesThatCanAlsoBeBuilt(t *testing.T) {
+	f, dir := cliFixture(t)
+	writeProject(t, dir, "name: t\nservices:\n  app: {image: registry.test/app, build: .}\n  other: {image: registry.test/other}\n  local: {build: .}\n")
+	f.On("image inspect", "Error: not found", 1)
+	pull := []string{"--project-directory", dir, "pull"}
+	if code := Execute("test", pull); code != 0 || !f.Called("image pull registry.test/app") || f.Called("build") {
+		t.Fatalf("exit %d, calls %v", code, f.Calls())
+	}
+	f.Reset()
+	f.On("image pull registry.test/app", "refused", 1)
+	if code := Execute("test", pull); code == 0 || !f.Called("image pull registry.test/other") {
+		t.Fatalf("exit %d, calls %v", code, f.Calls())
+	}
+	if code := Execute("test", append(pull, "--ignore-pull-failures")); code != 0 {
+		t.Fatalf("--ignore-pull-failures: exit %d", code)
+	}
+}

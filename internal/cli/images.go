@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -25,9 +26,12 @@ func (a *App) pullCommand() *cobra.Command {
 				return err
 			}
 			r := a.runner(p)
+			var failed []error
+			var mustBuild []string
 			for _, name := range p.ServiceNames() {
 				s, _ := p.GetService(name)
-				if s.Build != nil && (ignoreBuildable || s.Image == "") {
+				buildable := s.Build != nil
+				if buildable && (ignoreBuildable || s.Image == "") {
 					continue
 				}
 				if s.Image == "" {
@@ -37,15 +41,29 @@ func (a *App) pullCommand() *cobra.Command {
 				if policy == "missing" {
 					pull = compose.PullMissing
 				}
-				if err := r.EnsureImage(cmd.Context(), s, compose.ImageOptions{Pull: pull, Quiet: quiet, NoBuild: true}); err != nil {
-					if ignoreFailures {
+				// Its image is wanted from the registry, not from a build.
+				s.Build = nil
+				if err := r.EnsureImage(cmd.Context(), s, compose.ImageOptions{Pull: pull, Quiet: quiet}); err != nil {
+					// As in Docker, an image that can be built does not keep
+					// the others from being pulled.
+					switch {
+					case buildable:
+						mustBuild = append(mustBuild, name)
+						failed = append(failed, err)
+					case ignoreFailures:
 						a.console.Warn("%v", err)
-						continue
+					default:
+						return err
 					}
-					return err
 				}
 			}
-			return nil
+			if len(mustBuild) > 0 {
+				a.console.Warn("some service images could not be pulled and must be built: `build %s`", strings.Join(mustBuild, " "))
+			}
+			if ignoreFailures {
+				return nil
+			}
+			return errors.Join(failed...)
 		},
 	}
 	f := cmd.Flags()
