@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/compose-spec/compose-go/v2/cli"
@@ -42,11 +43,21 @@ type Options struct {
 	WorkingDir  string
 	EnvFiles    []string
 	Profiles    []string
-	// AllServices includes services disabled by profiles.
-	AllServices bool
 	// NoInterpolate leaves variable references such as ${TAG} as written.
 	NoInterpolate bool
+	// NoNormalize, NoConsistency, NoPathResolution and NoEnvResolution switch
+	// off the loading steps they name, for `config`.
+	NoNormalize, NoConsistency, NoPathResolution, NoEnvResolution bool
+	// DiscardEnvFiles drops env_file once it is resolved into environment, as
+	// Docker's `config` renders it.
+	DiscardEnvFiles bool
+	// Remote resolves Git sources of compose files; nil leaves them unsupported.
+	Remote *GitLoader
 }
+
+// Separator joins the parts of container and image names. Docker's
+// --compatibility mode uses the underscore of Compose v1.
+var Separator = "-"
 
 // projectOptions turns o into compose-go's loader options.
 func projectOptions(o Options) (*cli.ProjectOptions, error) {
@@ -56,12 +67,28 @@ func projectOptions(o Options) (*cli.ProjectOptions, error) {
 		cli.WithDotEnv,
 		cli.WithConfigFileEnv,
 		cli.WithDefaultConfigPath,
-		cli.WithProfiles(o.Profiles),
+		// The compose file may have been found somewhere other than the
+		// current directory, with a .env of its own beside it.
+		cli.WithEnvFiles(o.EnvFiles...),
+		cli.WithDotEnv,
+		cli.WithDefaultProfiles(o.Profiles...),
 		cli.WithInterpolation(!o.NoInterpolate),
-		cli.WithResolvedPaths(true),
-		cli.WithNormalization(true),
-		cli.WithConsistency(true),
+		cli.WithResolvedPaths(!o.NoPathResolution),
+		cli.WithNormalization(!o.NoNormalize),
+		cli.WithConsistency(!o.NoConsistency),
 	}
+	if o.NoEnvResolution {
+		fns = append(fns, cli.WithoutEnvironmentResolution)
+	}
+	if o.DiscardEnvFiles {
+		fns = append(fns, cli.WithDiscardEnvFile)
+	}
+	// Loaders are asked in order, and must be known before the paths are read.
+	loaders := []cli.ProjectOptionsFn{cli.WithResourceLoader(ociLoader{})}
+	if o.Remote != nil {
+		loaders = append(loaders, cli.WithResourceLoader(o.Remote))
+	}
+	fns = append(loaders, fns...)
 	if o.WorkingDir != "" {
 		fns = append([]cli.ProjectOptionsFn{cli.WithWorkingDirectory(o.WorkingDir)}, fns...)
 	}
@@ -83,6 +110,26 @@ func LoadModel(ctx context.Context, o Options) (map[string]any, error) {
 	return opts.LoadModel(ctx)
 }
 
+// Environment returns the variables the project is interpolated with: the
+// process environment and the env files.
+func Environment(o Options) (types.Mapping, error) {
+	opts, err := projectOptions(o)
+	if err != nil {
+		return nil, err
+	}
+	return opts.Environment, nil
+}
+
+// DotEnv returns the variables an invocation sees before any compose file is
+// chosen: the process environment, then the env files, or the .env beside it.
+func DotEnv(envFiles []string, workingDir string) (types.Mapping, error) {
+	opts, err := cli.NewProjectOptions(nil, cli.WithWorkingDirectory(workingDir), cli.WithOsEnv, cli.WithEnvFiles(envFiles...), cli.WithDotEnv)
+	if err != nil {
+		return nil, err
+	}
+	return opts.Environment, nil
+}
+
 // Load reads the project described by o.
 func Load(ctx context.Context, o Options, version string) (*types.Project, error) {
 	opts, err := projectOptions(o)
@@ -92,12 +139,6 @@ func Load(ctx context.Context, o Options, version string) (*types.Project, error
 	p, err := opts.LoadProject(ctx)
 	if err != nil {
 		return nil, err
-	}
-	if o.AllServices {
-		p, err = p.WithServicesEnabled(p.DisabledServiceNames()...)
-		if err != nil {
-			return nil, err
-		}
 	}
 	for name, s := range p.Services {
 		s.CustomLabels = map[string]string{
@@ -121,12 +162,12 @@ func ContainerName(p *types.Project, s types.ServiceConfig, number int) string {
 	if s.ContainerName != "" {
 		return s.ContainerName
 	}
-	return fmt.Sprintf("%s-%s-%d", p.Name, s.Name, number)
+	return strings.Join([]string{p.Name, s.Name, strconv.Itoa(number)}, Separator)
 }
 
 // OneOffName returns the runtime id for a `run` container.
 func OneOffName(p *types.Project, s types.ServiceConfig, slug string) string {
-	return fmt.Sprintf("%s-%s-run-%s", p.Name, s.Name, slug)
+	return strings.Join([]string{p.Name, s.Name, "run", slug}, Separator)
 }
 
 // NetworkName returns the runtime name of a project network key.
@@ -159,7 +200,7 @@ func ImageName(p *types.Project, s types.ServiceConfig) string {
 	if s.Image != "" {
 		return s.Image
 	}
-	return p.Name + "-" + s.Name
+	return p.Name + Separator + s.Name
 }
 
 // RelPath renders a path relative to the working directory when possible.

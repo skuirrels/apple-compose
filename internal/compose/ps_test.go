@@ -43,9 +43,18 @@ func TestRowsAndPsFormats(t *testing.T) {
 	if err := r.Ps(ctx, PsOptions{Format: "json"}); err != nil {
 		t.Fatal(err)
 	}
-	var decoded []PsRow
-	if err := json.Unmarshal(out.Bytes(), &decoded); err != nil || len(decoded) != 1 {
+	var decoded PsView
+	if err := json.Unmarshal(out.Bytes(), &decoded); err != nil || decoded.Service != "web" || decoded.Ports != "0.0.0.0:8080->80/tcp" ||
+		len(decoded.Publishers) != 1 || decoded.Publishers[0] != (Publisher{"0.0.0.0", 80, 8080, "tcp"}) || !strings.Contains(decoded.Labels, "com.docker.compose.service=web") {
 		t.Fatalf("json output: %v %s", err, out.String())
+	}
+	out.Reset()
+	if err := r.Ps(ctx, PsOptions{Format: "json", All: true}); err != nil || strings.Count(out.String(), "\n") != 2 {
+		t.Fatalf("json must be one object per line: %v %s", err, out.String())
+	}
+	out.Reset()
+	if err := r.Ps(ctx, PsOptions{Format: `{{.Name}}/{{.Label "com.docker.compose.project"}}`}); err != nil || out.String() != "t-web-1/t\n" {
+		t.Fatalf("template output: %v %q", err, out.String())
 	}
 	out.Reset()
 	if err := r.Ps(ctx, PsOptions{Quiet: true, All: true}); err != nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -36,8 +37,17 @@ func (r *Runner) Start(ctx context.Context, services []string) error {
 			r.Console.Fail("Container", c.ID, "Starting", err)
 			return err
 		}
-		if _, err := r.waitRunning(ctx, c.ID, 2*time.Minute); err != nil {
+		started, err := r.waitRunning(ctx, c.ID, 2*time.Minute)
+		if err != nil {
 			return err
+		}
+		if s, err := r.Project.GetService(c.Label(project.LabelService)); err == nil {
+			r.warnDetachedStdin(s)
+			if started.Running() {
+				if err := r.runHooks(ctx, c.ID, "post_start", s.PostStart); err != nil {
+					return err
+				}
+			}
 		}
 		r.Console.Step("Container", c.ID, "Started")
 		if err := r.RefreshHosts(ctx); err != nil {
@@ -47,8 +57,14 @@ func (r *Runner) Start(ctx context.Context, services []string) error {
 	return r.EnsureSupervisor(ctx)
 }
 
+// WaitHealthy blocks until the given services, or all of them, are running and
+// healthy.
+func (r *Runner) WaitHealthy(ctx context.Context, services []string, timeout time.Duration) error {
+	return r.waitAllHealthy(ctx, services, timeout)
+}
+
 // Stop stops running containers for the given services.
-func (r *Runner) Stop(ctx context.Context, services []string, timeout time.Duration) error {
+func (r *Runner) Stop(ctx context.Context, services []string, timeout *time.Duration) error {
 	cs, err := r.containers(ctx, false)
 	if err != nil {
 		return err
@@ -57,17 +73,25 @@ func (r *Runner) Stop(ctx context.Context, services []string, timeout time.Durat
 	return r.stopContainers(ctx, cs, timeout)
 }
 
-// Restart stops and starts containers for the given services.
-func (r *Runner) Restart(ctx context.Context, services []string, timeout time.Duration, noDeps bool) error {
+// Restart stops and starts containers for the given services, along with
+// those that depend on them with `restart: true`.
+func (r *Runner) Restart(ctx context.Context, services []string, timeout *time.Duration, noDeps bool) error {
 	if !noDeps && len(services) > 0 {
 		set := map[string]bool{}
-		for _, s := range services {
-			set[s] = true
-			if svc, err := r.Project.GetService(s); err == nil {
-				for _, d := range svc.GetDependents(r.Project) {
-					set[d] = true
+		var add func(string)
+		add = func(name string) {
+			if set[name] {
+				return
+			}
+			set[name] = true
+			for _, s := range r.Project.Services {
+				if d, ok := s.DependsOn[name]; ok && d.Restart {
+					add(s.Name)
 				}
 			}
+		}
+		for _, s := range services {
+			add(s)
 		}
 		services = slices.Sorted(maps.Keys(set))
 	}
@@ -77,43 +101,68 @@ func (r *Runner) Restart(ctx context.Context, services []string, timeout time.Du
 	return r.Start(ctx, services)
 }
 
-// Rm removes stopped containers; with stop, running ones are stopped first.
+// RmOptions configure Rm.
+type RmOptions struct {
+	Stop bool
+	// Volumes removes the containers' anonymous volumes too.
+	Volumes bool
+	// Confirm is asked before anything is removed; nil goes ahead.
+	Confirm func(names []string) (bool, error)
+}
+
+// Rm removes stopped containers; with Stop, running ones are stopped first.
 // Without it a running container is never removed.
-func (r *Runner) Rm(ctx context.Context, services []string, stop, volumes bool) error {
+func (r *Runner) Rm(ctx context.Context, services []string, o RmOptions) error {
 	cs, err := r.containers(ctx, true)
 	if err != nil {
 		return err
 	}
 	cs = orderContainers(r.Project, serviceContainers(cs, services, false), true)
-	if stop {
-		if err := r.stopContainers(ctx, cs, 0); err != nil {
+	if o.Stop {
+		if err := r.stopContainers(ctx, cs, nil); err != nil {
 			return err
 		}
 	}
 	var targets []engine.Container
 	for _, c := range cs {
-		if c.Running() && !stop {
+		if c.Running() && !o.Stop {
 			r.Console.Warn("container %s is running and was not removed; use --stop to stop it first", c.ID)
 			continue
 		}
 		targets = append(targets, c)
 	}
+	if len(targets) == 0 {
+		r.Console.Info("No stopped containers")
+		return nil
+	}
+	if o.Confirm != nil {
+		if ok, err := o.Confirm(ids(targets)); err != nil || !ok {
+			return err
+		}
+	}
 	if err := r.removeContainers(ctx, targets, true); err != nil {
 		return err
 	}
-	if volumes {
-		r.Console.Warn("anonymous volumes are not tracked per container by the runtime; use `apple-docker volume prune` to reclaim them")
+	if o.Volumes {
+		return r.removeAnonymousVolumes(ctx, targets)
 	}
 	return nil
 }
 
-// Kill signals running containers.
-func (r *Runner) Kill(ctx context.Context, services []string, signal string) error {
+// Kill signals running containers, and those of services that have left the
+// project when orphans is set.
+func (r *Runner) Kill(ctx context.Context, services []string, signal string, orphans bool) error {
 	cs, err := r.containers(ctx, false)
 	if err != nil {
 		return err
 	}
 	cs = serviceContainers(cs, services, false)
+	if known := r.Project.AllServices(); !orphans && len(known) > 0 {
+		cs = slices.DeleteFunc(cs, func(c engine.Container) bool {
+			_, ok := known[c.Label(project.LabelService)]
+			return !ok
+		})
+	}
 	if err := r.Engine.Kill(ctx, ids(cs), signal); err != nil {
 		return err
 	}
@@ -265,28 +314,79 @@ func humanBytes(b int64) string {
 	return fmt.Sprintf("%.1f%cB", float64(b)/float64(div), "KMGTPE"[exp])
 }
 
-// Copy transfers files between the host and a service container.
-func (r *Runner) Copy(ctx context.Context, src, dst string, index int) error {
-	resolve := func(p string) (string, error) {
-		svc, rest, found := strings.Cut(p, ":")
-		if !found || strings.HasPrefix(p, "/") || strings.HasPrefix(p, ".") {
-			return p, nil
+// CopyOptions configure Copy.
+type CopyOptions struct {
+	// Index picks one replica.
+	Index int
+	// All includes containers created by `run`.
+	All bool
+	// FollowLink copies what a symbolic link at the source points to.
+	FollowLink bool
+}
+
+// Copy transfers files between the host and a service's containers. Files
+// copied to a service reach every replica unless Index picks one, as Docker
+// does; they are read from the first.
+func (r *Runner) Copy(ctx context.Context, src, dst string, o CopyOptions) error {
+	split := func(p string) (service, rest string, ok bool) {
+		service, rest, ok = strings.Cut(p, ":")
+		if !ok || strings.HasPrefix(p, "/") || strings.HasPrefix(p, ".") {
+			return "", p, false
 		}
-		c, err := r.findContainer(ctx, svc, index, true)
+		return service, rest, true
+	}
+	targets := func(service string) ([]string, error) {
+		if o.Index > 0 {
+			c, err := r.findContainer(ctx, service, o.Index, true)
+			if err != nil {
+				return nil, err
+			}
+			return []string{c.ID}, nil
+		}
+		cs, err := r.containers(ctx, true)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		return c.ID + ":" + rest, nil
+		cs = serviceContainers(cs, []string{service}, o.All)
+		if len(cs) == 0 {
+			return nil, fmt.Errorf("service %q has no container", service)
+		}
+		return ids(cs), nil
 	}
-	s, err := resolve(src)
-	if err != nil {
-		return err
+	from, srcPath, fromService := split(src)
+	to, dstPath, toService := split(dst)
+	switch {
+	case fromService && toService:
+		return fmt.Errorf("copying between services is not supported")
+	case fromService:
+		if o.FollowLink {
+			r.Console.Warn("--follow-link is ignored: the container runtime cannot follow a link inside a container")
+		}
+		cs, err := targets(from)
+		if err != nil {
+			return err
+		}
+		return r.Engine.Copy(ctx, cs[0]+":"+srcPath, dst)
+	case toService:
+		if o.FollowLink && src != "-" {
+			real, err := filepath.EvalSymlinks(src)
+			if err != nil {
+				return err
+			}
+			src = real
+		}
+		cs, err := targets(to)
+		if err != nil {
+			return err
+		}
+		for _, id := range cs {
+			if err := r.Engine.Copy(ctx, src, id+":"+dstPath); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
-	d, err := resolve(dst)
-	if err != nil {
-		return err
-	}
-	return r.Engine.Copy(ctx, s, d)
+	return fmt.Errorf("one of the paths must name a service, as in SERVICE:PATH")
 }
 
 // ProjectSummary describes one compose project known to the runtime.
@@ -297,7 +397,8 @@ type ProjectSummary struct {
 }
 
 // ListProjects discovers projects from container labels.
-func ListProjects(ctx context.Context, e *engine.Engine, all bool) ([]ProjectSummary, error) {
+// keep, when set, picks projects by name.
+func ListProjects(ctx context.Context, e *engine.Engine, all bool, keep func(string) bool) ([]ProjectSummary, error) {
 	cs, err := e.ListContainers(ctx, true, project.LabelProject)
 	if err != nil {
 		return nil, err
@@ -309,7 +410,7 @@ func ListProjects(ctx context.Context, e *engine.Engine, all bool) ([]ProjectSum
 	byProject := map[string]*counts{}
 	for _, c := range cs {
 		name := c.Label(project.LabelProject)
-		if name == "" || name == DockerProject {
+		if name == "" || name == DockerProject || keep != nil && !keep(name) {
 			continue
 		}
 		cnt := byProject[name]

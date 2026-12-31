@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -16,11 +19,27 @@ import (
 func (a *App) lsCommand() *cobra.Command {
 	var all, quiet bool
 	var format string
+	var filters []string
 	cmd := &cobra.Command{
 		Use:   "ls [OPTIONS]",
 		Short: "List running compose projects",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			projects, err := compose.ListProjects(cmd.Context(), a.eng, all)
+			var names []*regexp.Regexp
+			for _, f := range filters {
+				k, v, ok := strings.Cut(f, "=")
+				if !ok || k != "name" {
+					return fmt.Errorf("invalid filter %q: only name=NAME is supported", f)
+				}
+				re, err := regexp.Compile(v)
+				if err != nil {
+					return fmt.Errorf("invalid filter %q: %w", f, err)
+				}
+				names = append(names, re)
+			}
+			keep := func(name string) bool {
+				return len(names) == 0 || slices.ContainsFunc(names, func(re *regexp.Regexp) bool { return re.MatchString(name) })
+			}
+			projects, err := compose.ListProjects(cmd.Context(), a.eng, all, keep)
 			if err != nil {
 				return err
 			}
@@ -47,6 +66,7 @@ func (a *App) lsCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVarP(&all, "all", "a", false, "Show all stopped Compose projects")
+	cmd.Flags().StringArrayVar(&filters, "filter", nil, "Filter output based on conditions provided (name=NAME)")
 	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "Only display project names")
 	cmd.Flags().StringVar(&format, "format", "table", `Format the output ("table"|"json")`)
 	return cmd
@@ -82,7 +102,8 @@ func (a *App) portCommand() *cobra.Command {
 }
 
 func (a *App) cpCommand() *cobra.Command {
-	var index int
+	var o compose.CopyOptions
+	var archive bool
 	cmd := &cobra.Command{
 		Use:   "cp [OPTIONS] SERVICE:SRC_PATH DEST_PATH|-\n  apple-compose cp [OPTIONS] SRC_PATH|- SERVICE:DEST_PATH",
 		Short: "Copy files/folders between a service container and the local filesystem",
@@ -92,12 +113,16 @@ func (a *App) cpCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return a.runner(p).Copy(cmd.Context(), args[0], args[1], index)
+			if archive {
+				a.console.Warn("--archive is ignored: the container runtime does not copy ownership")
+			}
+			return a.runner(p).Copy(cmd.Context(), args[0], args[1], o)
 		},
 	}
-	cmd.Flags().IntVar(&index, "index", 0, "Index of the container if service has multiple replicas")
-	cmd.Flags().Bool("all", false, "Accepted for compatibility")
-	_ = cmd.Flags().MarkHidden("all")
+	cmd.Flags().IntVar(&o.Index, "index", 0, "Index of the container if service has multiple replicas")
+	cmd.Flags().BoolVar(&o.All, "all", false, "Include containers created by the run command")
+	cmd.Flags().BoolVarP(&o.FollowLink, "follow-link", "L", false, "Always follow symbol link in SRC_PATH")
+	cmd.Flags().BoolVarP(&archive, "archive", "a", false, "Accepted for compatibility: ownership is not copied")
 	return cmd
 }
 

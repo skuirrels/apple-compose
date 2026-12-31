@@ -111,13 +111,13 @@ func TestSuperviseSkipsContainersStoppedOnPurpose(t *testing.T) {
 func TestStopAndKillMarkContainers(t *testing.T) {
 	r, f, _ := upFixture(t, twoServices)
 	f.On("ls --format json", "["+running("t-db-1", "db", "t", nil)+","+running("t-web-1", "web", "t", nil)+"]", 0)
-	if err := r.Stop(context.Background(), []string{"web"}, 0); err != nil {
+	if err := r.Stop(context.Background(), []string{"web"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !stoppedOnPurpose("t", "t-web-1") || stoppedOnPurpose("t", "t-db-1") {
 		t.Fatal("stop must mark exactly the stopped containers")
 	}
-	if err := r.Kill(context.Background(), []string{"db"}, ""); err != nil {
+	if err := r.Kill(context.Background(), []string{"db"}, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if !stoppedOnPurpose("t", "t-db-1") {
@@ -295,7 +295,7 @@ func TestSuperviseLeavesForegroundContainersAlone(t *testing.T) {
 func TestListProjectsHidesDockerPseudoProject(t *testing.T) {
 	f := enginetest.New(t)
 	f.On("ls --format json --all", "["+running("x", "x", DockerProject, nil)+","+running("a-web-1", "web", "a", nil)+"]", 0)
-	got, err := ListProjects(context.Background(), f.Engine, true)
+	got, err := ListProjects(context.Background(), f.Engine, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

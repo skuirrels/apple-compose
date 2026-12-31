@@ -133,6 +133,22 @@ func (c *Container) VolumeMounts() map[string]string {
 	return out
 }
 
+// MountSources lists what is mounted into the container: volume names and host
+// paths.
+func (c *Container) MountSources() []string {
+	var out []string
+	for _, m := range c.Configuration.Mounts {
+		kind, _ := m["type"].(map[string]any)
+		vol, _ := kind["volume"].(map[string]any)
+		if name, _ := vol["name"].(string); name != "" {
+			out = append(out, name)
+		} else if src, _ := m["source"].(string); src != "" {
+			out = append(out, src)
+		}
+	}
+	return out
+}
+
 // Running reports whether the container is in the running state.
 func (c *Container) Running() bool { return c != nil && c.Status.State == "running" }
 

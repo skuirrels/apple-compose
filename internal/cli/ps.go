@@ -20,6 +20,11 @@ func (a *App) psCommand() *cobra.Command {
 				return err
 			}
 			o.Services = args
+			// Nothing keeps a running health state, so it costs a probe; one
+			// is made where the output has a field for it.
+			if !cmd.Flags().Changed("health") {
+				o.Health = !o.Quiet && !o.ServicesOnly && (o.Format == "json" || strings.Contains(o.Format, ".Health"))
+			}
 			if filter != "" {
 				if k, v, ok := strings.Cut(filter, "="); ok && k == "status" {
 					o.Status = append(o.Status, v)
@@ -34,10 +39,9 @@ func (a *App) psCommand() *cobra.Command {
 	f.StringVar(&filter, "filter", "", "Filter services by a property (supported filters: status)")
 	f.BoolVarP(&o.Quiet, "quiet", "q", false, "Only display IDs")
 	f.BoolVar(&o.ServicesOnly, "services", false, "Display services")
-	f.StringVar(&o.Format, "format", "table", `Format output using a custom template: 'table' or 'json'`)
+	f.StringVar(&o.Format, "format", "table", `Format output: 'table', 'json' (one object per line), 'table TEMPLATE' or a Go TEMPLATE such as '{{.Name}}'`)
 	f.BoolVar(&o.Orphans, "orphans", true, "Include orphaned services (not declared by project)")
-	f.BoolVar(&o.Health, "health", false, "Probe healthchecks and show health in the status column")
-	f.Bool("no-trunc", false, "Accepted for compatibility")
-	_ = f.MarkHidden("no-trunc")
+	f.BoolVar(&o.Health, "health", false, "Probe healthchecks and show health in the status column (on by default for formats with a Health field)")
+	f.BoolVar(&o.NoTrunc, "no-trunc", false, "Don't truncate output")
 	return cmd
 }

@@ -113,11 +113,12 @@ apple-compose -f compose.yaml -f compose.override.yaml -p myproject --profile de
 
 | Command | Notes |
 | --- | --- |
-| `up`, `down`, `start`, `stop`, `restart`, `kill`, `rm`, `create` | Dependency ordering, `depends_on` conditions (`service_started`, `service_healthy`, `service_completed_successfully`), `--wait`, `--scale`, `--remove-orphans`, `--force-recreate`, `--exit-code-from`, `--abort-on-container-exit`, `--attach-dependencies`, `--no-deps`, `--build`, `--pull`. Services whose configuration hash or image digest changed are recreated, unchanged ones are left alone. |
-| `ps`, `ls`, `images`, `port`, `top`, `logs` | `ps --format json`, `ps --health` (probes healthchecks on demand), `logs -f --tail --since --until -t`. |
+| `up`, `down`, `start`, `stop`, `restart`, `kill`, `rm`, `create` | Dependency ordering, `depends_on` conditions (`service_started`, `service_healthy`, `service_completed_successfully`), `--wait`, `--scale`, `--remove-orphans`, `--force-recreate`, `--exit-code-from`, `--abort-on-container-exit`, `--abort-on-container-failure`, `--attach-dependencies`, `--no-deps`, `--build`, `--pull`. Services whose configuration hash or image digest changed are recreated, unchanged ones are left alone. A network whose definition changed is replaced, along with the containers on it. `down -v` and `rm -v` also remove anonymous volumes. `rm` asks first unless `-f` is given. |
+| `scale`, `attach`, `commit`, `export` | `attach` shows output only: the runtime cannot send input to a running container. |
+| `ps`, `ls`, `images`, `volumes`, `port`, `top`, `stats`, `logs` | `ps --format json` (one object per line, as Docker prints it), `ps --format '{{.Name}} {{.State}}'`, `ps --health` (probes healthchecks on demand; formats with a health field do so by themselves), `logs -f --tail --since --until -t`. |
 | `exec`, `run`, `cp`, `wait` | `run --rm` one-off containers with dependencies started first. |
 | `pull`, `push`, `build` | `build` uses the runtime's BuildKit builder with `args`, `target`, `platforms`, `secrets`, `ssh`, `labels`, `no_cache`, `pull`. `push` and `build --push` push the services that have both `build` and `image`, including `build.tags`. |
-| `config` | Renders the resolved project (`--services`, `--images`, `--hash`, `--format json`). `--no-interpolate` leaves `${VAR}` as written. |
+| `config` | Renders the resolved project (`--services`, `--images`, `--hash`, `--variables`, `--environment`, `--format json`). `--no-interpolate` leaves `${VAR}` as written. Networks and volumes no service uses are left out, here and in `up`, unless the global `--all-resources` is given. |
 | `version`, `plugin` | `plugin install` registers `container compose`. |
 
 Add `--dry-run` to any command to print the `container` invocations without running them, and `--debug` to echo them as they run.
@@ -140,7 +141,7 @@ Containers `apple-docker run` creates on a user-defined network get the same tre
 
 ### Supported Compose attributes
 
-`image`, `build`, `command`, `entrypoint`, `environment`, `env_file`, `working_dir`, `user`, `ports` (including ranges), `expose`, `volumes` (bind, named, anonymous, tmpfs, read-only), `tmpfs`, `networks` (several per service, aliases, `mac_address`), `network_mode: none`, `dns`, `dns_search`, `dns_opt`, `extra_hosts`, `links`, `depends_on`, `healthcheck`, `labels`, `container_name`, `scale` and `deploy.replicas`, `cpus` and `deploy.resources.limits.cpus` (rounded up to whole CPUs), `mem_limit` and `deploy.resources.limits.memory`, `shm_size`, `ulimits`, `cap_add`, `cap_drop`, `read_only`, `init`, `platform`, `stop_signal`, `stop_grace_period`, `tty`, `stdin_open`, `profiles`, `pull_policy`, `secrets` and `configs` (file, environment and inline content, mounted read-only), `extends`, `include`, `develop.watch`, `x-*` extensions.
+`image`, `build`, `command`, `entrypoint`, `environment`, `env_file`, `working_dir`, `user`, `ports` (including ranges), `expose`, `volumes` (bind, named, anonymous, tmpfs, read-only), `tmpfs`, `networks` (several per service, aliases, `mac_address`), `network_mode: none`, `dns`, `dns_search`, `dns_opt`, `extra_hosts`, `links`, `depends_on`, `healthcheck`, `labels`, `container_name`, `scale` and `deploy.replicas`, `cpus` and `deploy.resources.limits.cpus` (rounded up to whole CPUs), `mem_limit` and `deploy.resources.limits.memory`, `shm_size`, `ulimits`, `cap_add`, `cap_drop`, `read_only`, `init`, `platform`, `stop_signal`, `stop_grace_period`, `tty`, `stdin_open`, `attach`, `restart` and `deploy.restart_policy`, `post_start`, `pre_stop`, `provider`, `profiles`, `pull_policy` (including `daily`, `weekly` and `every_…`), `secrets` and `configs` (file, environment and inline content, mounted read-only), `extends`, `include` (local files and Git repositories), `develop.watch`, `x-*` extensions.
 
 ### Published ports on IPv6
 
@@ -157,14 +158,16 @@ Changes are found by rescanning the watched trees every 500 ms, tunable with `--
 | Compose feature | Behaviour on Apple's runtime |
 | --- | --- |
 | `restart` | The runtime has no restart policies, so apple-compose supervises them. `up` in the foreground restarts exited services itself; `up -d` and `start` launch a per-project background supervisor that restarts them, honours `on-failure[:N]`, and leaves containers stopped by `stop`, `kill`, or `down` alone. The first exit of a detached container has no known exit code and counts as a failure; later exits are exact. The supervisor logs to `~/Library/Application Support/apple-compose/projects/<project>/supervisor.log` and exits when nothing is left to restart; `ps` shows `Up 5 seconds (restarted 2)` for containers it has restarted. |
-| `healthcheck` | No daemon runs checks continuously. apple-compose probes during `up` (for `depends_on` and `--wait`) and on `ps --health`. |
+| `healthcheck` | No daemon runs checks continuously. apple-compose probes during `up` (for `depends_on` and `--wait`) and on `ps --health`. The image's own `HEALTHCHECK` is used where the service defines none. |
+| `stdin_open` | Works in the foreground, and in the background with `tty: true`. The runtime closes the stdin of a background container without a terminal; a warning says so. |
+| Static addresses (`ipv4_address`) | The runtime assigns addresses itself; ignored with a warning. Use service names. |
 | New volumes | Runtime volumes are ext4 disk images that start with a `lost+found` directory. apple-compose removes it from a volume it creates, named or anonymous, and copies in the files and ownership the image has at the mount point, as Docker does, unless `volume.nocopy` is set. This starts a short-lived helper container from the image, which needs a shell; without one the files are not copied and a warning says so. A volume that already exists is left as it is, even when empty. |
-| Named volumes shared by several services | A named volume is a disk image attached to one running container at a time. Use a bind mount, Docker's `driver_opts: {type: none, o: bind, device: ./path}`, or `x-apple-compose: {shared: true}` on the volume to back it with a host directory. |
+| Named volumes shared by several services | A named volume is a disk image attached to one running container at a time. Use a bind mount, Docker's `driver_opts: {type: none, o: bind, device: ./path}`, or `x-apple-compose: {shared: true}` on the volume to back it with a host directory. `run` on a service whose volume is in use fails for the same reason and names the container. |
 | `hostname` | The runtime derives the hostname from the container name; the requested hostname becomes a hosts-file alias. |
 | Ephemeral host ports (`ports: ["80"]`) | The runtime cannot allocate host ports; set a published port. A host range with one container port (`"8000-8010:80"`) publishes the first free port in the range, as Docker does. |
 | `network_mode: host`, `service:`, `container:` | Not possible for VM-isolated containers; an error is raised. |
 | `privileged` | Mapped to `cap_add: [ALL]` inside the VM. |
-| `devices`, `sysctls`, `security_opt`, `pid`, `ipc`, `userns_mode`, `cgroup*`, `group_add`, `volumes_from`, `gpus`, `pids_limit`, `cpuset`, `logging` | Ignored with a warning. |
+| `devices`, `sysctls`, `security_opt`, `pid`, `ipc`, `userns_mode`, `cgroup*`, `group_add`, `volumes_from`, `gpus`, `pids_limit`, `cpuset`, `logging` and [others](docs/DOCKER_COMPATIBILITY.md#service-attributes) | Ignored with a warning. |
 | `cp` with a bind-mounted path | The runtime copies from the container's root filesystem only. |
 | `pause`, `unpause`, `events` | Not supported by the runtime. |
 | `logs --since/--until/--timestamps` | The runtime stores lines without times. `--timestamps` stamps each line with the time it was read; `--since`/`--until` include a container's stored output when it started inside the window and filter live output line by line. |
@@ -195,7 +198,7 @@ volumes:
 | --- | --- | --- |
 | `run`, `create` | `-d`, `--rm`, `-it`, `--name`, `-p`, `-v`, `--mount`, `--tmpfs`, `-e`, `--env-file`, `-w`, `-u`, `-l`, `--network`, `--network-alias`, `--add-host`, `--dns*`, `--entrypoint`, `--platform`, `--cpus`, `-m`, `--cap-add/drop`, `--privileged`, `--read-only`, `--init`, `--shm-size`, `--ulimit`, `--cidfile`, `--pull`, `--restart` | a container on a user-defined network, or one given `--add-host`, gets a generated `/etc/hosts` so it resolves its neighbours by name and alias, which also means it is started in two steps rather than by handing the terminal straight to the runtime; `--cpus` rounds up to whole CPUs; `--network host`, `-p 80` without a host port, and `--publish-all` are refused; `--restart` on a detached container is honoured by apple-compose's supervisor (the containers form the pseudo project `apple-docker`); `--hostname` warns; cgroup, device, healthcheck and logging flags are accepted and ignored with a warning. |
 | `ps`, `container ls` | `-a`, `-q`, `-n`, `-l`, `--no-trunc`, `--filter name/id/status/label/ancestor/network/volume`, `--format table/json/template` | `--size` is unavailable. |
-| `start`, `stop`, `restart`, `kill`, `rm`, `wait`, `port`, `top`, `cp`, `export`, `stats`, `logs`, `exec`, `attach` | Docker's flags | `wait` prints 0 because the runtime reports no exit code for detached containers; `attach` works only on stopped containers; `logs --since/--until` are ignored; `cp` writes into the container's own filesystem, so a destination under a volume or bind mount is written beneath the mount and never appears. Copy to a path such as `/tmp` and move the file inside the container. |
+| `start`, `stop`, `restart`, `kill`, `rm`, `wait`, `port`, `top`, `cp`, `commit`, `export`, `stats`, `logs`, `exec`, `attach` | Docker's flags | `wait` prints 0 because the runtime reports no exit code for detached containers; `attach` works only on stopped containers; `logs --since/--until` are ignored; `cp` writes into the container's own filesystem, so a destination under a volume or bind mount is written beneath the mount and never appears. Copy to a path such as `/tmp` and move the file inside the container. |
 | `inspect` | containers, images, networks, volumes; `--format`, `--type` | Docker-shaped JSON (`.State`, `.Config`, `.NetworkSettings`, `.Mounts`, `.HostConfig`) with the runtime's full record under `.Runtime`. |
 | `images`, `pull`, `push`, `tag`, `rmi`, `build`, `image ls/rm/inspect/prune/save/load` | Docker's flags; `--filter reference=`, `--digests`, `--format` | `build --push` pushes every `--tag` once the build succeeds. `build -q` uses plain progress because the runtime's quiet mode hangs, still so on 1.6.1; `build --check`, `history` and `import` are unavailable. |
 | `network ls/create/rm/inspect/prune` | `--subnet`, `--internal`, `--label`, `-o`, filters, `--format` | `connect`/`disconnect` are impossible: the runtime attaches networks at create time. |
@@ -203,7 +206,7 @@ volumes:
 | `system df/prune/info`, `info`, `version`, `login`, `logout` | | `prune` asks for confirmation like Docker, and `--volumes` removes only anonymous volumes; `login -p` feeds the runtime's stdin. |
 | `container clean`, `system clean` | apple-docker extension | Runs the runtime's `clean` (1.4 or later), which trims unused blocks from container disks to give space back to the host. |
 | `compose` | everything apple-compose does | Runs in-process. |
-| `pause`, `unpause`, `rename`, `commit`, `diff`, `events`, `update` | ❌ | Each explains why the runtime cannot do it. |
+| `pause`, `unpause`, `rename`, `diff`, `events`, `update` | ❌ | Each explains why the runtime cannot do it. |
 
 Global Docker flags (`-H`, `--context`, `--config`, `-l`, `--tls*`) are accepted and ignored. `--dry-run` prints the translated `container` command instead of running it.
 
@@ -217,7 +220,7 @@ Global Docker flags (`-H`, `--context`, `--config`, `-l`, `--tls*`) are accepted
 | `APPLE_COMPOSE_IPV6_PORTS` | Set to `off` to publish ports on IPv4 only. See [Published ports on IPv6](#published-ports-on-ipv6). |
 | `CONTAINER_BIN` | Path to the `container` executable when it is not on `PATH`. |
 | `APPLE_COMPOSE_HOME` | State directory (default `~/Library/Application Support/apple-compose`). |
-| `COMPOSE_FILE`, `COMPOSE_PROJECT_NAME`, `COMPOSE_PROFILES`, `COMPOSE_PATH_SEPARATOR` | Honoured as by Docker Compose. |
+| `COMPOSE_FILE`, `COMPOSE_PROJECT_NAME`, `COMPOSE_PROFILES`, `COMPOSE_PATH_SEPARATOR`, `COMPOSE_ENV_FILES`, `COMPOSE_ANSI`, `COMPOSE_PROGRESS`, `COMPOSE_PARALLEL_LIMIT`, `COMPOSE_REMOVE_ORPHANS`, `COMPOSE_IGNORE_ORPHANS`, `COMPOSE_COMPATIBILITY`, `COMPOSE_STATUS_STDOUT` | Honoured as by Docker Compose, from the environment or `.env` (`COMPOSE_ENV_FILES` from the environment only). |
 
 ## Development
 
@@ -230,7 +233,7 @@ make e2e        # end-to-end tests against a running container runtime
 
 Unit tests drive the orchestration code against a fake `container` executable (`internal/enginetest`), so they need no runtime; they cover `up` planning, recreation, scaling, dependency conditions, the restart supervisor, and every lifecycle command. `make e2e` boots real containers.
 
-A feature matrix against the other compose tools for this runtime is in [docs/COMPARISON.md](docs/COMPARISON.md). Decisions taken while charting the project live in `.scratch/apple-compose/`.
+How it compares with Docker Compose itself is audited in [docs/DOCKER_COMPATIBILITY.md](docs/DOCKER_COMPATIBILITY.md). A feature matrix against the other compose tools for this runtime is in [docs/COMPARISON.md](docs/COMPARISON.md). Decisions taken while charting the project live in `.scratch/apple-compose/`.
 
 ## Licence
 

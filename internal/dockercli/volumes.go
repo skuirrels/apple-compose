@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/skuirrels/apple-compose/internal/engine"
+	"github.com/skuirrels/apple-compose/internal/ui"
 )
 
 const anonymousVolumeLabel = engine.LabelAnonymousVolume
@@ -88,7 +89,7 @@ func (a *App) volumeCommand() *cobra.Command {
 			if quiet {
 				return nil
 			}
-			return render(a.console.Out, format, items, []string{"DRIVER", "VOLUME NAME"}, func(it any) []string {
+			return ui.Render(a.console.Out, format, items, []string{"DRIVER", "VOLUME NAME"}, func(it any) []string {
 				r := it.(volumeRow)
 				return []string{r.Driver, r.Name}
 			})

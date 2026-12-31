@@ -132,12 +132,12 @@ volumes:
 		t.Fatalf("db cannot resolve web:\n%s", back)
 	}
 
-	var rows []map[string]any
-	if err := json.Unmarshal([]byte(c.must("ps", "-a", "--format", "json")), &rows); err != nil {
-		t.Fatal(err)
-	}
 	states := map[string]string{}
-	for _, r := range rows {
+	for dec := json.NewDecoder(strings.NewReader(c.must("ps", "-a", "--format", "json"))); dec.More(); {
+		var r map[string]any
+		if err := dec.Decode(&r); err != nil {
+			t.Fatal(err)
+		}
 		states[r["Service"].(string)] = r["State"].(string)
 	}
 	if states["web"] != "running" || states["db"] != "running" || states["init"] != "exited" {

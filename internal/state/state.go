@@ -83,6 +83,25 @@ func SecretsDir(project string) (string, error) {
 	return s, os.MkdirAll(s, 0o700)
 }
 
+// GitCacheDir is where checkouts of remote sources are kept.
+func GitCacheDir() (string, error) {
+	h, err := Home()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(h, "git"), nil
+}
+
+// PulledDir returns the directory recording when images were last pulled.
+func PulledDir() (string, error) {
+	h, err := Home()
+	if err != nil {
+		return "", err
+	}
+	p := filepath.Join(h, "pulled")
+	return p, os.MkdirAll(p, 0o755)
+}
+
 // RemoveProject deletes all state for a project.
 func RemoveProject(project string) error {
 	if err := safeSegment("project", project); err != nil {

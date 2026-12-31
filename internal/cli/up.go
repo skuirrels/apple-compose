@@ -14,7 +14,7 @@ import (
 func (a *App) upCommand() *cobra.Command {
 	var (
 		o       compose.UpOptions
-		timeout int
+		yes     bool
 		wait    int
 		pull    string
 		scale   []string
@@ -30,18 +30,18 @@ func (a *App) upCommand() *cobra.Command {
 				return err
 			}
 			o.Services = args
-			o.Timeout = time.Duration(timeout) * time.Second
+			if o.IgnoreOrphans, err = a.orphanOptions(cmd, &o.RemoveOrphans); err != nil {
+				return err
+			}
+			if err := a.confirmRemote(yes); err != nil {
+				return err
+			}
+			o.Timeout = seconds(cmd, "timeout")
 			o.WaitTimeout = time.Duration(wait) * time.Second
 			o.Pull = compose.PullPolicy(pull)
 			o.Parallelism = a.g.parallel
-			o.Scale = map[string]int{}
-			for _, s := range scale {
-				name, n, ok := strings.Cut(s, "=")
-				v, err := strconv.Atoi(n)
-				if !ok || err != nil {
-					return fmt.Errorf("invalid --scale %q, expected SERVICE=NUM", s)
-				}
-				o.Scale[name] = v
+			if o.Scale, err = parseScale(scale); err != nil {
+				return err
 			}
 			if noColor {
 				a.console.Colour = false
@@ -73,10 +73,15 @@ func (a *App) upCommand() *cobra.Command {
 	f.BoolVar(&o.RemoveOrphans, "remove-orphans", false, "Remove containers for services not defined in the Compose file")
 	f.StringVar(&pull, "pull", "", `Pull image before running ("always"|"missing"|"never")`)
 	f.BoolVar(&o.QuietPull, "quiet-pull", false, "Pull without printing progress information")
+	f.BoolVar(&o.QuietBuild, "quiet-build", false, "Suppress the build output")
+	f.BoolVar(&o.Timestamps, "timestamps", false, "Show timestamps (the time each line was read)")
+	f.BoolVarP(&yes, "yes", "y", false, `Assume "yes" as answer to all prompts and run non-interactively`)
+	f.Bool("menu", false, "Accepted for compatibility: there are no interactive shortcuts")
 	f.BoolVar(&o.Wait, "wait", false, "Wait for services to be running|healthy. Implies detached mode")
 	f.IntVar(&wait, "wait-timeout", 0, "Maximum duration in seconds to wait for the project to be running|healthy")
-	f.IntVarP(&timeout, "timeout", "t", 0, "Use this timeout in seconds for container shutdown when attached or when containers are already running")
+	f.IntP("timeout", "t", 0, "Use this timeout in seconds for container shutdown when attached or when containers are already running")
 	f.BoolVar(&o.AbortOnExit, "abort-on-container-exit", false, "Stops all containers if any container was stopped. Incompatible with -d")
+	f.BoolVar(&o.AbortOnFailure, "abort-on-container-failure", false, "Stops all containers if any container exited with failure. Incompatible with -d")
 	f.StringVar(&o.ExitCodeFrom, "exit-code-from", "", "Return the exit code of the selected service container. Implies --abort-on-container-exit")
 	f.StringArrayVar(&o.Attach, "attach", nil, "Restrict attaching to the specified services. Incompatible with --attach-dependencies")
 	f.StringArrayVar(&o.NoAttach, "no-attach", nil, "Do not attach (stream logs) to the specified services")
@@ -92,15 +97,40 @@ func (a *App) upCommand() *cobra.Command {
 	return cmd
 }
 
+// parseScale reads SERVICE=NUM pairs.
+func parseScale(pairs []string) (map[string]int, error) {
+	out := map[string]int{}
+	for _, s := range pairs {
+		name, n, ok := strings.Cut(s, "=")
+		v, err := strconv.Atoi(n)
+		if !ok || err != nil || v < 0 {
+			return nil, fmt.Errorf("invalid scale %q, expected SERVICE=NUM", s)
+		}
+		out[name] = v
+	}
+	return out, nil
+}
+
 func (a *App) createCommand() *cobra.Command {
 	var o compose.UpOptions
 	var pull string
+	var scale []string
+	var yes bool
 	cmd := &cobra.Command{
 		Use:   "create [OPTIONS] [SERVICE...]",
 		Short: "Creates containers for a service",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			p, err := a.loadProject(cmd.Context(), args, !o.NoDeps)
 			if err != nil {
+				return err
+			}
+			if o.IgnoreOrphans, err = a.orphanOptions(cmd, &o.RemoveOrphans); err != nil {
+				return err
+			}
+			if err := a.confirmRemote(yes); err != nil {
+				return err
+			}
+			if o.Scale, err = parseScale(scale); err != nil {
 				return err
 			}
 			o.NoStart = true
@@ -119,5 +149,7 @@ func (a *App) createCommand() *cobra.Command {
 	f.StringVar(&pull, "pull", "", `Pull image before running ("always"|"missing"|"never")`)
 	f.BoolVar(&o.QuietPull, "quiet-pull", false, "Pull without printing progress information")
 	f.BoolVar(&o.NoDeps, "no-deps", false, "Don't create dependent services")
+	f.StringArrayVar(&scale, "scale", nil, "Scale SERVICE to NUM instances. Overrides the `scale` setting in the Compose file if present")
+	f.BoolVarP(&yes, "yes", "y", false, `Assume "yes" as answer to all prompts and run non-interactively`)
 	return cmd
 }

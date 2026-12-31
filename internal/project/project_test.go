@@ -86,10 +86,6 @@ services:
 	if _, err := Select(p, []string{"nope"}, false); err == nil {
 		t.Error("unknown service must error")
 	}
-	all, err := Load(context.Background(), Options{WorkingDir: dir, AllServices: true}, "v")
-	if err != nil || len(all.Services) != 3 {
-		t.Errorf("AllServices: %v %v", all.ServiceNames(), err)
-	}
 }
 
 func TestNames(t *testing.T) {

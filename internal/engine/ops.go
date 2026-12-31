@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"os/exec"
 	"slices"
 	"sort"
@@ -145,7 +146,11 @@ func (e *Engine) Attach(ctx context.Context, id string, stdin io.Reader, stdout,
 	return e.Run(ctx, stdin, stdout, stderr, args...)
 }
 
-// Stop stops containers with an optional signal and grace period.
+// NoTimeout leaves the grace period of Stop to the runtime.
+const NoTimeout time.Duration = -1
+
+// Stop stops containers with an optional signal and grace period. A timeout of
+// zero kills them at once; NoTimeout keeps the runtime's own.
 func (e *Engine) Stop(ctx context.Context, ids []string, signal string, timeout time.Duration) error {
 	if len(ids) == 0 {
 		return nil
@@ -154,7 +159,7 @@ func (e *Engine) Stop(ctx context.Context, ids []string, signal string, timeout 
 	if signal != "" {
 		args = append(args, "--signal", signal)
 	}
-	if timeout > 0 {
+	if timeout >= 0 {
 		args = append(args, "--time", strconv.Itoa(int(timeout.Round(time.Second)/time.Second)))
 	}
 	_, err := e.Mutate(ctx, append(args, ids...)...)
@@ -446,12 +451,29 @@ func (e *Engine) Copy(ctx context.Context, src, dst string) error {
 // AttachBackground is Attach for a process that must not receive the
 // terminal's interrupt signal: apple-compose handles Ctrl-C itself and stops
 // containers gracefully.
-func (e *Engine) AttachBackground(ctx context.Context, id string, stdout, stderr io.Writer) (int, error) {
+//
+// With holdStdin the container's stdin stays open, though nothing is ever sent
+// to it: the runtime closes it otherwise, which ends programs that read it.
+func (e *Engine) AttachBackground(ctx context.Context, id string, holdStdin bool, stdout, stderr io.Writer) (int, error) {
+	args := []string{"start", "--attach"}
+	if holdStdin {
+		args = append(args, "--interactive")
+	}
+	args = append(args, id)
 	if e.DryRun {
-		e.echo("[dry-run]", []string{"start", "--attach", id})
+		e.echo("[dry-run]", args)
 		return 0, nil
 	}
-	cmd := e.Command(ctx, "start", "--attach", id)
+	cmd := e.Command(ctx, args...)
+	if holdStdin {
+		pr, pw, err := os.Pipe()
+		if err != nil {
+			return -1, err
+		}
+		defer pr.Close()
+		defer pw.Close()
+		cmd.Stdin = pr
+	}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	Detach(cmd)
@@ -464,4 +486,28 @@ func (e *Engine) AttachBackground(ctx context.Context, id string, stdout, stderr
 		return xe.ExitCode(), nil
 	}
 	return -1, err
+}
+
+// Commit saves a container's filesystem as an image.
+func (e *Engine) Commit(ctx context.Context, id, ref string) error {
+	_, err := e.Mutate(ctx, "commit", id, ref)
+	return err
+}
+
+// Export writes a container's filesystem as a tar archive to a file, or to
+// stdout when output is empty.
+func (e *Engine) Export(ctx context.Context, id, output string, stdout, stderr io.Writer) error {
+	args := []string{"export"}
+	if output != "" {
+		args = append(args, "--output", output)
+	}
+	args = append(args, id)
+	code, err := e.Run(ctx, nil, stdout, stderr, args...)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return &ExitError{Args: args, Code: code, Stderr: "export failed"}
+	}
+	return nil
 }

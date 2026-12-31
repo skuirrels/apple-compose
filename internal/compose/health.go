@@ -9,6 +9,7 @@ import (
 	"github.com/compose-spec/compose-go/v2/types"
 
 	"github.com/skuirrels/apple-compose/internal/engine"
+	"github.com/skuirrels/apple-compose/internal/project"
 )
 
 // Health is the observed health of a container.
@@ -73,6 +74,53 @@ func healthcheckFor(s types.ServiceConfig) *healthSpec {
 	return spec
 }
 
+// healthcheck is healthcheckFor with the image's HEALTHCHECK filling in what
+// the service leaves out, as Docker does.
+func (r *Runner) healthcheck(ctx context.Context, s types.ServiceConfig) (*healthSpec, error) {
+	var hc types.HealthCheckConfig
+	if s.HealthCheck != nil {
+		hc = *s.HealthCheck
+	}
+	if hc.Disable || len(hc.Test) > 0 || s.Provider != nil {
+		return healthcheckFor(s), nil
+	}
+	image := project.ImageName(r.Project, s)
+	key := image + " " + s.Platform
+	r.healthMu.Lock()
+	defer r.healthMu.Unlock()
+	img, ok := r.healthchecks[key]
+	if !ok {
+		var err error
+		if img, err = r.Engine.ImageHealthcheck(ctx, image, s.Platform); err != nil {
+			return nil, err
+		}
+		if r.healthchecks == nil {
+			r.healthchecks = map[string]*engine.ImageHealthcheck{}
+		}
+		r.healthchecks[key] = img
+	}
+	if img == nil || len(img.Test) == 0 {
+		return nil, nil
+	}
+	hc.Test = img.Test
+	fill := func(field **types.Duration, d time.Duration) {
+		if *field == nil && d > 0 {
+			v := types.Duration(d)
+			*field = &v
+		}
+	}
+	fill(&hc.Interval, img.Interval)
+	fill(&hc.Timeout, img.Timeout)
+	fill(&hc.StartPeriod, img.StartPeriod)
+	fill(&hc.StartInterval, img.StartInterval)
+	if hc.Retries == nil && img.Retries > 0 {
+		n := uint64(img.Retries)
+		hc.Retries = &n
+	}
+	s.HealthCheck = &hc
+	return healthcheckFor(s), nil
+}
+
 // probe runs the healthcheck command once.
 func (r *Runner) probe(ctx context.Context, id string, spec *healthSpec) bool {
 	pctx, cancel := context.WithTimeout(ctx, spec.timeout)
@@ -120,8 +168,11 @@ func (r *Runner) waitHealthy(ctx context.Context, c *engine.Container, spec *hea
 // CheckHealth probes a running container once and reports its health, or
 // HealthNone when the service has no healthcheck.
 func (r *Runner) CheckHealth(ctx context.Context, c *engine.Container, s types.ServiceConfig) Health {
-	spec := healthcheckFor(s)
-	if spec == nil || !c.Running() {
+	if !c.Running() {
+		return HealthNone
+	}
+	spec, err := r.healthcheck(ctx, s)
+	if err != nil || spec == nil {
 		return HealthNone
 	}
 	if r.probe(ctx, c.ID, spec) {

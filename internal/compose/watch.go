@@ -347,7 +347,7 @@ func (r *Runner) applyWatch(ctx context.Context, rule watchRule, changed, delete
 		return err
 	case types.WatchActionRestart:
 		r.Console.Step("Watch", rule.service, "restarting")
-		return r.Restart(ctx, []string{rule.service}, 0, true)
+		return r.Restart(ctx, []string{rule.service}, nil, true)
 	}
 	cs, err := r.serviceRunning(ctx, rule.service)
 	if err != nil {
@@ -361,7 +361,7 @@ func (r *Runner) applyWatch(ctx context.Context, rule watchRule, changed, delete
 	switch rule.action {
 	case types.WatchActionSyncRestart:
 		r.Console.Step("Watch", rule.service, "restarting")
-		return r.Restart(ctx, []string{rule.service}, 0, true)
+		return r.Restart(ctx, []string{rule.service}, nil, true)
 	case types.WatchActionSyncExec:
 		return r.runWatchHook(ctx, rule, cs)
 	}

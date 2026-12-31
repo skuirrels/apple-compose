@@ -2,8 +2,9 @@ package compose
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -23,9 +24,10 @@ type PsOptions struct {
 	Format       string
 	Orphans      bool
 	Health       bool
+	NoTrunc      bool
 }
 
-// PsRow is one container as reported by `ps --format json`.
+// PsRow is one container of the project.
 type PsRow struct {
 	Name      string            `json:"Name"`
 	Service   string            `json:"Service"`
@@ -43,6 +45,73 @@ type PsRow struct {
 	Labels    map[string]string `json:"Labels"`
 	OneOff    bool              `json:"OneOff"`
 	IPAddress string            `json:"IPAddress"`
+
+	Publishers []Publisher `json:"Publishers"`
+	Mounts     []string    `json:"Mounts"`
+}
+
+// Publisher is one published port in Docker's JSON.
+type Publisher struct {
+	URL           string `json:"URL"`
+	TargetPort    int    `json:"TargetPort"`
+	PublishedPort int    `json:"PublishedPort"`
+	Protocol      string `json:"Protocol"`
+}
+
+// PsView is a PsRow in the shape Docker's `ps --format` exposes, where most
+// fields are text. Restarts and IPAddress are additions.
+type PsView struct {
+	Command      string
+	CreatedAt    string
+	ExitCode     int
+	Health       string
+	ID           string
+	Image        string
+	Labels       string
+	LocalVolumes string
+	Mounts       string
+	Name         string
+	Names        string
+	Networks     string
+	Ports        string
+	Project      string
+	Publishers   []Publisher
+	RunningFor   string
+	Service      string
+	State        string
+	Status       string
+	Restarts     int
+	IPAddress    string
+
+	labels map[string]string
+}
+
+// Label returns one label, for templates such as {{.Label "key"}}.
+func (v PsView) Label(name string) string { return v.labels[name] }
+
+func (row PsRow) view(noTrunc bool) PsView {
+	command := quoteCommand(row.Command)
+	if noTrunc {
+		command = `"` + row.Command + `"`
+	}
+	var labels []string
+	for _, k := range slices.Sorted(maps.Keys(row.Labels)) {
+		labels = append(labels, k+"="+row.Labels[k])
+	}
+	publishers := row.Publishers
+	if publishers == nil {
+		publishers = []Publisher{}
+	}
+	return PsView{
+		Command: command, CreatedAt: row.Created.Local().Format("2006-01-02 15:04:05 -0700 MST"),
+		ExitCode: row.ExitCode, Health: row.Health, ID: row.Name, Image: row.Image,
+		Labels: strings.Join(labels, ","), LocalVolumes: "0", Mounts: strings.Join(row.Mounts, ","),
+		Name: row.Name, Names: row.Name, Networks: strings.Join(slices.Sorted(maps.Keys(row.Networks)), ","),
+		Ports: strings.Join(row.Ports, ", "), Project: row.Project, Publishers: publishers,
+		RunningFor: ui.HumanDuration(time.Since(row.Created)) + " ago", Service: row.Service,
+		State: row.State, Status: row.Status, Restarts: row.Restarts, IPAddress: row.IPAddress,
+		labels: row.Labels,
+	}
 }
 
 // Rows collects the project's containers as PsRows.
@@ -52,6 +121,12 @@ func (r *Runner) Rows(ctx context.Context, o PsOptions) ([]PsRow, error) {
 		return nil, err
 	}
 	cs = serviceContainers(cs, o.Services, true)
+	if known := r.Project.AllServices(); !o.Orphans && len(known) > 0 {
+		cs = slices.DeleteFunc(cs, func(c engine.Container) bool {
+			_, ok := known[c.Label(project.LabelService)]
+			return !ok
+		})
+	}
 	var rows []PsRow
 	for i := range cs {
 		c := &cs[i]
@@ -84,8 +159,10 @@ func (r *Runner) Rows(ctx context.Context, o PsOptions) ([]PsRow, error) {
 			if addr == "" {
 				addr = "0.0.0.0"
 			}
+			row.Publishers = append(row.Publishers, Publisher{URL: addr, TargetPort: p.ContainerPort, PublishedPort: p.HostPort, Protocol: p.Proto})
 			row.Ports = append(row.Ports, fmt.Sprintf("%s:%d->%d/%s", addr, p.HostPort, p.ContainerPort, p.Proto))
 		}
+		row.Mounts = c.MountSources()
 		row.Restarts = restartCount(r.Project.Name, c.ID)
 		switch state {
 		case "running":
@@ -142,19 +219,15 @@ func (r *Runner) Ps(ctx context.Context, o PsOptions) error {
 		for _, n := range names {
 			fmt.Fprintln(out, n)
 		}
-	case o.Format == "json":
-		enc := json.NewEncoder(out)
-		enc.SetIndent("", "  ")
-		if rows == nil {
-			rows = []PsRow{}
-		}
-		return enc.Encode(rows)
 	default:
-		var table [][]string
-		for _, row := range rows {
-			table = append(table, []string{row.Name, row.Image, quoteCommand(row.Command), row.Service, ui.HumanDuration(time.Since(row.Created)) + " ago", row.Status, strings.Join(row.Ports, ", ")})
+		items := make([]any, len(rows))
+		for i, row := range rows {
+			items[i] = row.view(o.NoTrunc)
 		}
-		ui.Table(out, []string{"NAME", "IMAGE", "COMMAND", "SERVICE", "CREATED", "STATUS", "PORTS"}, table)
+		return ui.Render(out, o.Format, items, []string{"NAME", "IMAGE", "COMMAND", "SERVICE", "CREATED", "STATUS", "PORTS"}, func(it any) []string {
+			v := it.(PsView)
+			return []string{v.Name, v.Image, v.Command, v.Service, v.RunningFor, v.Status, v.Ports}
+		})
 	}
 	return nil
 }

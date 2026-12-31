@@ -55,14 +55,14 @@ func TestStartWithoutContainersFails(t *testing.T) {
 func TestStopUsesReverseOrderAndTimeout(t *testing.T) {
 	r, f, _ := upFixture(t, twoServices)
 	f.On("ls --format json", "["+running("t-db-1", "db", "t", nil)+","+running("t-web-1", "web", "t", nil)+"]", 0)
-	if err := r.Stop(context.Background(), nil, 0); err != nil {
+	if err := r.Stop(context.Background(), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.Call("stop"); got != "stop --time 10 t-web-1 t-db-1" {
 		t.Fatalf("stop = %q", got)
 	}
 	f.Reset()
-	if err := r.Stop(context.Background(), []string{"db"}, 3e9); err != nil {
+	if err := r.Stop(context.Background(), []string{"db"}, ptr(3*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.Call("stop"); got != "stop --time 3 t-db-1" {
@@ -71,17 +71,17 @@ func TestStopUsesReverseOrderAndTimeout(t *testing.T) {
 }
 
 func TestRestartIncludesDependentsUnlessNoDeps(t *testing.T) {
-	r, f, _ := upFixture(t, twoServices, "t-db-1", "t-web-1")
+	r, f, _ := upFixture(t, strings.Replace(twoServices, "depends_on: [db]", "depends_on: {db: {condition: service_started, restart: true}}", 1), "t-db-1", "t-web-1")
 	all := "[" + running("t-db-1", "db", "t", nil) + "," + running("t-web-1", "web", "t", nil) + "]"
 	f.On("ls --format json", all, 0)
-	if err := r.Restart(context.Background(), []string{"db"}, 0, false); err != nil {
+	if err := r.Restart(context.Background(), []string{"db"}, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.Call("stop"); got != "stop --time 10 t-web-1 t-db-1" {
 		t.Fatalf("restart must stop dependents too: %q", got)
 	}
 	f.Reset()
-	if err := r.Restart(context.Background(), []string{"db"}, 0, true); err != nil {
+	if err := r.Restart(context.Background(), []string{"db"}, nil, true); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.Call("stop"); got != "stop --time 10 t-db-1" {
@@ -92,17 +92,17 @@ func TestRestartIncludesDependentsUnlessNoDeps(t *testing.T) {
 func TestRmSkipsRunningUnlessStopped(t *testing.T) {
 	r, f, errBuf := upFixture(t, twoServices)
 	f.On("ls --format json --all", "["+running("t-db-1", "db", "t", nil)+","+stopped("t-web-1", "web", "t", nil)+"]", 0)
-	if err := r.Rm(context.Background(), nil, false, true); err != nil {
+	if err := r.Rm(context.Background(), nil, RmOptions{Volumes: true}); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.Call("delete"); got != "delete --force t-web-1" {
 		t.Fatalf("only the stopped container may be removed: %q", got)
 	}
-	if !strings.Contains(errBuf.String(), "t-db-1 is running") || !strings.Contains(errBuf.String(), "anonymous volumes") {
+	if !strings.Contains(errBuf.String(), "t-db-1 is running") {
 		t.Fatalf("expected warnings:\n%s", errBuf)
 	}
 	f.Reset()
-	if err := r.Rm(context.Background(), nil, true, false); err != nil {
+	if err := r.Rm(context.Background(), nil, RmOptions{Stop: true}); err != nil {
 		t.Fatal(err)
 	}
 	if !f.Called("stop --time 10 t-db-1") || f.Call("delete") != "delete --force t-web-1 t-db-1" {
@@ -113,7 +113,7 @@ func TestRmSkipsRunningUnlessStopped(t *testing.T) {
 func TestKillSignalsRunningContainers(t *testing.T) {
 	r, f, errBuf := upFixture(t, twoServices)
 	f.On("ls --format json", "["+running("t-db-1", "db", "t", nil)+","+running("t-web-1", "web", "t", nil)+"]", 0)
-	if err := r.Kill(context.Background(), []string{"web"}, "SIGUSR1"); err != nil {
+	if err := r.Kill(context.Background(), []string{"web"}, "SIGUSR1", false); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.Call("kill"); got != "kill --signal SIGUSR1 t-web-1" {
@@ -221,13 +221,13 @@ func TestSplitRefAndHumanBytes(t *testing.T) {
 func TestCopyResolvesServiceNames(t *testing.T) {
 	r, f, _ := upFixture(t, twoServices)
 	f.On("ls --format json --all", "["+running("t-web-1", "web", "t", nil)+"]", 0)
-	if err := r.Copy(context.Background(), "./local.txt", "web:/tmp/remote.txt", 0); err != nil {
+	if err := r.Copy(context.Background(), "./local.txt", "web:/tmp/remote.txt", CopyOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.Call("cp"); got != "cp ./local.txt t-web-1:/tmp/remote.txt" {
 		t.Fatalf("cp = %q", got)
 	}
-	if err := r.Copy(context.Background(), "db:/x", "/y", 0); err == nil {
+	if err := r.Copy(context.Background(), "db:/x", "/y", CopyOptions{}); err == nil {
 		t.Fatal("copy from a service without containers must fail")
 	}
 }
@@ -240,14 +240,14 @@ func TestListProjectsSummarisesByLabel(t *testing.T) {
 		stopped("b-x-1", "x", "b", nil)+","+
 		`{"id":"plain","configuration":{"labels":{}},"status":{"state":"running"}}`+
 		"]", 0)
-	got, err := ListProjects(context.Background(), f.Engine, false)
+	got, err := ListProjects(context.Background(), f.Engine, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 1 || got[0].Name != "a" || got[0].Status != "running(1), exited(1)" || got[0].ConfigFiles != "/a/compose.yaml" {
 		t.Fatalf("running projects = %+v", got)
 	}
-	all, err := ListProjects(context.Background(), f.Engine, true)
+	all, err := ListProjects(context.Background(), f.Engine, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

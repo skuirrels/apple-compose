@@ -151,7 +151,7 @@ func (a *App) imagesCommand() *cobra.Command {
 			if digests {
 				headers = []string{"REPOSITORY", "TAG", "DIGEST", "IMAGE ID", "CREATED", "SIZE"}
 			}
-			return render(a.console.Out, format, items, headers, func(it any) []string {
+			return ui.Render(a.console.Out, format, items, headers, func(it any) []string {
 				r := it.(imageRow)
 				if digests {
 					return []string{r.Repository, r.Tag, r.Digest, r.ID, r.CreatedSince, r.Size}

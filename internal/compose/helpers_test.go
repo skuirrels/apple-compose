@@ -16,3 +16,5 @@ func toContainers(in []engineContainer) []engine.Container {
 	}
 	return out
 }
+
+func ptr[T any](v T) *T { return &v }

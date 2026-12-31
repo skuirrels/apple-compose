@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/skuirrels/apple-compose/internal/engine"
+	"github.com/skuirrels/apple-compose/internal/ui"
 )
 
 // networkRow is the shape Docker's `network ls --format json` prints.
@@ -112,7 +113,7 @@ func (a *App) networkCommand() *cobra.Command {
 			if quiet {
 				return nil
 			}
-			return render(a.console.Out, format, items, []string{"NETWORK ID", "NAME", "DRIVER", "SCOPE"}, func(it any) []string {
+			return ui.Render(a.console.Out, format, items, []string{"NETWORK ID", "NAME", "DRIVER", "SCOPE"}, func(it any) []string {
 				r := it.(networkRow)
 				return []string{r.ID, r.Name, r.Driver, r.Scope}
 			})

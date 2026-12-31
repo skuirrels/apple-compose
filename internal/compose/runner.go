@@ -57,6 +57,18 @@ type Runner struct {
 	// to, so waits can use the real exit code instead of the recorded one.
 	exitsMu sync.Mutex
 	exits   map[string]chan int
+
+	// injected holds the variables provider services hand to the services
+	// that depend on them.
+	injectedMu sync.Mutex
+	injected   map[string]map[string]string
+
+	// healthchecks caches the healthchecks images define, by reference.
+	healthMu     sync.Mutex
+	healthchecks map[string]*engine.ImageHealthcheck
+
+	// Remote fetches build contexts that are Git repositories.
+	Remote *project.GitLoader
 }
 
 // trackExit registers an in-flight attached container.
@@ -159,13 +171,13 @@ type stopGroup struct {
 	ids     []string
 }
 
-func stopGroups(cs []engine.Container, override time.Duration) []stopGroup {
+func stopGroups(cs []engine.Container, override *time.Duration) []stopGroup {
 	byKey := map[string]*stopGroup{}
 	var order []string
 	for _, c := range cs {
 		timeout := DefaultStopTimeout
-		if override > 0 {
-			timeout = override
+		if override != nil {
+			timeout = *override
 		} else if v := c.Label(LabelStopGrace); v != "" {
 			if d, err := time.ParseDuration(v); err == nil {
 				timeout = d
@@ -189,14 +201,16 @@ func stopGroups(cs []engine.Container, override time.Duration) []stopGroup {
 }
 
 // stopContainers stops running containers honouring per-service settings and
-// reports each one.
-func (r *Runner) stopContainers(ctx context.Context, cs []engine.Container, override time.Duration) error {
+// reports each one. override replaces the services' grace periods; zero kills
+// at once, nil leaves them.
+func (r *Runner) stopContainers(ctx context.Context, cs []engine.Container, override *time.Duration) error {
 	var running []engine.Container
 	for _, c := range cs {
 		if c.Running() {
 			running = append(running, c)
 		}
 	}
+	r.preStop(ctx, running)
 	var errs []error
 	for _, g := range stopGroups(running, override) {
 		if err := r.Engine.Stop(ctx, g.ids, g.signal, g.timeout); err != nil {

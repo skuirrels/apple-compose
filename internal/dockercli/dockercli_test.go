@@ -532,7 +532,7 @@ func TestVolumePrune(t *testing.T) {
 
 func TestUnsupportedCommandsExplain(t *testing.T) {
 	h := newHarness(t)
-	for _, c := range [][]string{{"pause", "web"}, {"rename", "a", "b"}, {"commit", "web"}, {"events"}, {"network", "connect", "n", "c"}} {
+	for _, c := range [][]string{{"pause", "web"}, {"rename", "a", "b"}, {"commit", "-c", "USER x", "web", "img"}, {"events"}, {"network", "connect", "n", "c"}} {
 		h.err.Reset()
 		if code := h.run(c...); code == 0 || !strings.Contains(h.err.String(), "not supported") {
 			t.Fatalf("%v must fail with an explanation: %d %s", c, code, h.err)
