@@ -4,7 +4,7 @@ Audited on 30 December 2026: apple-compose v0.7.2 (built from `bb5550b`) against
 
 **Verdict.** File parsing is close to identical, because both tools use compose-go. The gaps are in what happens after parsing: when containers are recreated, how volumes are filled, which exit codes come back, and attributes that are dropped without a warning. Several of these give a wrong result while reporting success.
 
-**Update, 31 December 2026.** Every gap found has since been closed, apart from those the runtime itself imposes, which are listed under [What remains](#what-remains). Rows marked **Fixed** describe v0.7.2 as audited. Rows 1 to 7 were fixed in v0.8.0; the rest come after it.
+**Update, 31 December 2026.** Every gap found has since been closed, apart from those the runtime itself imposes, which are listed under [What remains](#what-remains). Rows marked **Fixed** describe v0.7.2 as audited. Rows 1 to 7 were fixed in v0.8.0; the rest in v0.9.0.
 
 ## How each claim was checked
 
